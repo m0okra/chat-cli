@@ -1,0 +1,360 @@
+# -*- coding: utf-8 -*-
+"""chat.py 的离线测试：不连模型服务，不读写真实的 prompt.md。"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+import chat
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    return [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+
+class ChatTestBase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        base = Path(self._tmp.name)
+
+        self.prompt_file = base / "prompt.md"
+        self.prompt_file.write_text("TEST SYSTEM PROMPT", encoding="utf-8")
+        self.sessions_dir = base / "sessions"
+
+        self._saved = {
+            "SYSTEM_PROMPT_FILE": chat.SYSTEM_PROMPT_FILE,
+            "SESSIONS_DIR": chat.SESSIONS_DIR,
+            "stream_chat": chat.stream_chat,
+            "preset": chat.SAMPLING_PRESET,
+            "overrides": dict(chat.SAMPLING_OVERRIDES),
+            "thinking": chat.ENABLE_THINKING,
+        }
+        chat.SYSTEM_PROMPT_FILE = self.prompt_file
+        chat.SESSIONS_DIR = self.sessions_dir
+        chat.SAMPLING_PRESET = "think"
+        chat.SAMPLING_OVERRIDES = {}
+        chat.ENABLE_THINKING = True
+
+        self.requests: list[list[dict]] = []
+        chat.stream_chat = self._fake_stream
+
+    def tearDown(self) -> None:
+        chat.SYSTEM_PROMPT_FILE = self._saved["SYSTEM_PROMPT_FILE"]
+        chat.SESSIONS_DIR = self._saved["SESSIONS_DIR"]
+        chat.stream_chat = self._saved["stream_chat"]
+        chat.SAMPLING_PRESET = self._saved["preset"]
+        chat.SAMPLING_OVERRIDES = self._saved["overrides"]
+        chat.ENABLE_THINKING = self._saved["thinking"]
+
+    # -- helpers -------------------------------------------------------
+    def _fake_stream(self, messages):
+        self.requests.append([dict(message) for message in messages])
+        yield "reasoning", "思考内容"
+        yield "content", "回答内容"
+        yield "usage", {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+        yield "finish", "stop"
+
+    def run_cli(self, lines: list[str], argv: list[str] | None = None) -> tuple[int, str]:
+        iterator = iter(lines)
+        output = io.StringIO()
+
+        def fake_input(prompt: str = "") -> str:
+            print(prompt, end="")
+            try:
+                return next(iterator)
+            except StopIteration:
+                raise EOFError
+
+        with mock.patch("builtins.input", fake_input), redirect_stdout(output):
+            code = chat.main(argv or [])
+        return code, output.getvalue()
+
+    def session_files(self) -> list[Path]:
+        return sorted(chat.SESSIONS_DIR.glob("*.jsonl"))
+
+    def only_session(self) -> Path:
+        files = self.session_files()
+        self.assertEqual(len(files), 1, files)
+        return files[0]
+
+    def objects(self, path: Path | None = None) -> list[dict]:
+        return read_jsonl(path or self.only_session())
+
+    def messages(self, path: Path | None = None) -> list[dict]:
+        return [obj for obj in self.objects(path) if obj.get("type") == "message"]
+
+    def leaves(self, path: Path | None = None) -> list[dict]:
+        return [obj for obj in self.objects(path) if obj.get("type") == "leaf"]
+
+
+class SessionPersistenceTests(ChatTestBase):
+    def test_new_session_persists_header_and_turns(self) -> None:
+        code, out = self.run_cli(["你好", "/exit"])
+        self.assertEqual(code, 0)
+
+        objects = self.objects()
+        header = objects[0]
+        self.assertEqual(header["type"], "session")
+        self.assertEqual(header["version"], 1)
+        self.assertEqual(header["system_prompt"], "TEST SYSTEM PROMPT")
+        self.assertEqual(
+            header["system_prompt_sha256"],
+            hashlib.sha256(b"TEST SYSTEM PROMPT").hexdigest(),
+        )
+
+        messages = [obj for obj in objects if obj["type"] == "message"]
+        self.assertEqual([m["message"]["role"] for m in messages], ["user", "assistant"])
+        self.assertEqual(messages[0]["id"], "1")
+        self.assertIsNone(messages[0]["parentId"])
+        self.assertEqual(messages[1]["parentId"], "1")
+        self.assertEqual(messages[1]["message"]["content"], "回答内容")
+        self.assertEqual(messages[1]["message"]["reasoning"], "思考内容")
+        self.assertEqual(messages[1]["message"]["usage"]["total_tokens"], 15)
+        self.assertEqual(messages[1]["message"]["sampling"]["preset"], "think")
+        self.assertIn("回答内容", out)
+
+    def test_no_file_before_first_message(self) -> None:
+        code, out = self.run_cli(["/session", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.session_files(), [])
+        self.assertIn("未保存", out)
+
+    def test_continue_replays_archived_prompt(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        self.prompt_file.write_text("CHANGED PROMPT", encoding="utf-8")
+
+        self.requests.clear()
+        code, out = self.run_cli(["第二句", "/exit"], argv=["--continue"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(
+            self.requests[0][0],
+            {"role": "system", "content": "TEST SYSTEM PROMPT"},
+        )
+        self.assertEqual(
+            [m["role"] for m in self.requests[0]],
+            ["system", "user", "assistant", "user"],
+        )
+        self.assertIn("不一致", out)
+
+    def test_new_command_starts_another_file(self) -> None:
+        self.run_cli(["甲", "/new", "乙", "/exit"])
+        files = self.session_files()
+        self.assertEqual(len(files), 2)
+        first_words = sorted(
+            self.messages(path)[0]["message"]["content"] for path in files
+        )
+        self.assertEqual(set(first_words), {"甲", "乙"})
+
+    def test_session_restores_sampling(self) -> None:
+        self.run_cli(["/set temperature=0.42", "/think off", "问题", "/exit"])
+        self.assertAlmostEqual(chat.SAMPLING_OVERRIDES["temperature"], 0.42)
+        self.assertFalse(chat.ENABLE_THINKING)
+
+        chat.SAMPLING_PRESET = "think"
+        chat.SAMPLING_OVERRIDES = {}
+        chat.ENABLE_THINKING = True
+
+        code, out = self.run_cli(["/exit"], argv=["--continue"])
+        self.assertEqual(code, 0)
+        self.assertAlmostEqual(chat.SAMPLING_OVERRIDES["temperature"], 0.42)
+        self.assertFalse(chat.ENABLE_THINKING)
+        self.assertIn("已恢复上次设置", out)
+
+    def test_corrupt_line_is_skipped(self) -> None:
+        self.run_cli(["问题", "/exit"])
+        path = self.only_session()
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write("{broken json\n")
+
+        session = chat.load_session(path)
+        self.assertEqual(len(session.context_messages()), 2)
+
+    def test_corrupt_header_is_rejected(self) -> None:
+        self.sessions_dir.mkdir(parents=True)
+        path = self.sessions_dir / "bad.jsonl"
+        path.write_text("hello\n", encoding="utf-8")
+        with self.assertRaises(chat.SessionError):
+            chat.load_session(path)
+
+    def test_prefix_lookup(self) -> None:
+        self.run_cli(["问题", "/exit"])
+        path = self.only_session()
+        session_id = read_jsonl(path)[0]["id"]
+
+        found = chat.find_session_by_prefix(session_id[:4])
+        self.assertEqual(found.resolve(), path.resolve())
+        with self.assertRaises(chat.SessionError):
+            chat.find_session_by_prefix("zzzzzz")
+
+    def test_picker_returns_selected_session(self) -> None:
+        self.run_cli(["甲", "/exit"])
+        first = self.only_session()
+        self.run_cli(["乙", "/exit"])
+        second = [p for p in self.session_files() if p != first][0]
+
+        os.utime(first, (1000, 1000))
+        os.utime(second, (2000, 2000))
+
+        with mock.patch("builtins.input", lambda prompt="": "1"), redirect_stdout(io.StringIO()):
+            picked = chat.pick_session(None)
+        self.assertIsNotNone(picked)
+        self.assertEqual(picked.path.resolve(), second.resolve())
+
+
+class TurnRollbackTests(ChatTestBase):
+    def test_interrupt_keeps_record_and_rolls_back(self) -> None:
+        def interrupted_stream(messages):
+            yield "content", "半截"
+            raise KeyboardInterrupt
+
+        chat.stream_chat = interrupted_stream
+        code, out = self.run_cli(["问题", "/exit"])
+        self.assertEqual(code, 0)
+
+        messages = self.messages()
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[1]["message"]["status"], "interrupted")
+        self.assertEqual(messages[1]["message"]["content"], "半截")
+        self.assertIsNone(self.leaves()[-1]["targetId"])
+
+        session = chat.load_session(self.only_session())
+        self.assertEqual(session.context_messages(), [])
+        self.assertIn("已中断", out)
+
+    def test_error_stores_summary_and_rolls_back(self) -> None:
+        def failing_stream(messages):
+            yield "content", "部分"
+            raise RuntimeError("HTTP 500: " + "x" * 400)
+
+        chat.stream_chat = failing_stream
+        code, _ = self.run_cli(["问题", "/exit"])
+        self.assertEqual(code, 0)
+
+        objects = self.objects()
+        errors = [obj for obj in objects if obj["type"] == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors[0]["message"].startswith("HTTP 500:"))
+        self.assertLessEqual(len(errors[0]["message"]), 201)
+        self.assertEqual(errors[0]["parentId"], "1")
+
+        messages = [obj for obj in objects if obj["type"] == "message"]
+        self.assertEqual(len(messages), 1)  # 只有 user，部分回答不落盘
+        self.assertIsNone(self.leaves()[-1]["targetId"])
+
+    def test_empty_answer_is_treated_as_error(self) -> None:
+        def empty_stream(messages):
+            yield "finish", "length"
+
+        chat.stream_chat = empty_stream
+        self.run_cli(["问题", "/exit"])
+
+        errors = [obj for obj in self.objects() if obj["type"] == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("空回答", errors[0]["message"])
+        self.assertIsNone(self.leaves()[-1]["targetId"])
+
+    def test_selecting_error_redirects_to_user_edit(self) -> None:
+        def failing_stream(messages):
+            yield "content", ""
+            raise RuntimeError("boom")
+
+        chat.stream_chat = failing_stream
+        self.run_cli(["问题", "/exit"])
+        error_id = [obj for obj in self.objects() if obj["type"] == "error"][0]["id"]
+
+        self.requests.clear()
+        self.run_cli(["/tree", error_id, "", "/exit"], argv=["--continue"])
+        messages = self.messages()
+        self.assertEqual(messages[-2]["message"]["content"], "问题")
+        self.assertIsNone(messages[-2]["parentId"])
+
+
+class TreeNavigationTests(ChatTestBase):
+    def test_tree_select_assistant_branches_from_it(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        code, out = self.run_cli(["/tree", "2", "第二句", "/exit"], argv=["--continue"])
+        self.assertEqual(code, 0)
+
+        messages = self.messages()
+        self.assertEqual(len(messages), 4)
+        self.assertEqual(messages[2]["parentId"], "2")
+        self.assertEqual(messages[2]["message"]["content"], "第二句")
+        self.assertIn("[2]", out)
+
+    def test_tree_user_empty_input_resends(self) -> None:
+        self.run_cli(["原始问题", "/exit"])
+        self.requests.clear()
+        self.run_cli(["/tree", "1", "", "/exit"], argv=["--continue"])
+
+        messages = self.messages()
+        self.assertEqual(len(messages), 4)
+        self.assertEqual(messages[2]["message"]["content"], "原始问题")
+        self.assertIsNone(messages[2]["parentId"])
+        self.assertEqual(self.requests[0][-1]["content"], "原始问题")
+        self.assertIsNone(self.leaves()[-1]["targetId"])
+
+    def test_tree_user_input_replaces_text(self) -> None:
+        self.run_cli(["原始问题", "/exit"])
+        self.run_cli(["/tree", "1", "改写后的问题", "/exit"], argv=["--continue"])
+
+        messages = self.messages()
+        self.assertEqual(messages[2]["message"]["content"], "改写后的问题")
+        self.assertIsNone(messages[2]["parentId"])
+
+    def test_tree_user_cancel_restores_leaf(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        self.run_cli(["/tree", "1", "/cancel", "/exit"], argv=["--continue"])
+
+        self.assertEqual(len(self.messages()), 2)
+        self.assertEqual(self.leaves()[-1]["targetId"], "2")
+
+    def test_tree_zero_starts_new_root(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        self.run_cli(["/tree", "0", "新根问题", "/exit"], argv=["--continue"])
+
+        messages = self.messages()
+        self.assertEqual(messages[2]["message"]["content"], "新根问题")
+        self.assertIsNone(messages[2]["parentId"])
+
+        session = chat.load_session(self.only_session())
+        self.assertEqual(
+            [m["content"] for m in session.context_messages()],
+            ["新根问题", "回答内容"],
+        )
+
+    def test_user_only_tree_folds_to_users(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        session = chat.load_session(self.only_session())
+        nodes, _children, roots = chat.build_tree(session, user_only=True)
+        self.assertEqual([node["message"]["role"] for node in nodes], ["user"])
+        self.assertEqual(len(roots), 1)
+
+    def test_inline_tree_prompt_selects_number(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        code, out = self.run_cli(["/tree u", "1", "", "/exit"], argv=["--continue"])
+        self.assertEqual(code, 0)
+        self.assertIn("输入编号切换", out)
+        self.assertIn("重发", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
