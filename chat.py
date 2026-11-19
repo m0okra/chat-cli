@@ -5,10 +5,10 @@
 - 系统提示词来自同目录 prompt.md；新会话把它存档进会话文件，继续会话时从存档重放
 - 会话保存在 sessions/*.jsonl（pi 风格的 id/parentId 树），每条记录立即 append
 - 启动：默认新开；--continue 继续最近一次；--resume 列表选择；--session 前缀打开
-- 会话内：/tree 查看树并切换分支；选中 user 消息可原样重发或改写后分叉
+- 会话内：/tree 查看树并切换分支；选中 user 消息可原样重发或改写后分叉；/history 回放当前分支历史
 - 采样参数（temperature/top_p/top_k/min_p/presence_penalty/repeat_penalty）默认取
   Qwen3.5-9B 官方推荐值，可用 /params 查看、/set 现场调、/preset 换预设、/reset 还原
-- 命令：/exit /tree /new /resume /session /system /params /set /preset /reset /think /help
+- 命令：/exit /tree /history /new /resume /session /system /params /set /preset /reset /think /help
 """
 
 from __future__ import annotations
@@ -39,6 +39,7 @@ SESSION_VERSION = 1
 MAX_TOKENS = 8192
 THINKING_EFFORT = None      # 该模型支持 "low" / "high" / "max"，None = 不干预
 SHOW_REASONING = True       # 是否打印思考过程
+TRANSCRIPT_LIMIT = 400      # 回放历史时每条消息最多打印的字数（/history full 可看全文）
 
 # ---------------------------------------------------------------- 采样参数（sampling）
 # 默认值来自 Qwen3.5-9B 官方模型卡（HuggingFace）与 Unsloth 的本地部署文档。
@@ -418,21 +419,24 @@ def apply_think(mode: str) -> None:
 
 
 def print_stats(result: dict) -> None:
-    bits = [f"{result['elapsed']:.1f}s"]
-    if result["ttft"] is not None:
+    bits = []
+    if result.get("elapsed") is not None:
+        bits.append(f"{result['elapsed']:.1f}s")
+    if result.get("ttft") is not None:
         bits.append(f"首字 {result['ttft']:.2f}s")
-    if result["reasoning_chars"]:
+    if result.get("reasoning_chars"):
         bits.append(f"思考 {result['reasoning_chars']} 字")
     if result.get("answer_chars"):
         bits.append(f"回答 {result['answer_chars']} 字")
-    usage = result["usage"] or {}
+    usage = result.get("usage") or {}
     if usage:
         prompt_tokens = usage.get("prompt_tokens")
         completion_tokens = usage.get("completion_tokens")
         total = usage.get("total_tokens")
         if prompt_tokens is not None and completion_tokens is not None:
             bits.append(f"tokens {prompt_tokens}+{completion_tokens}={total}")
-    print(_colorize("  · " + " | ".join(bits), CYAN))
+    if bits:
+        print(_colorize("  · " + " | ".join(bits), CYAN))
 
 
 # ---------------------------------------------------------------- 会话存储
@@ -1104,6 +1108,81 @@ def handle_tree(session: Session, arg: str) -> dict | None:
 # ---------------------------------------------------------------- 会话信息 / 启动
 
 
+def _clip_block(text: str, limit: int) -> str:
+    """按字数截断正文，limit <= 0 表示不截断。"""
+    if limit <= 0 or len(text) <= limit:
+        return text
+    return f"{text[:limit]}…（原文共 {len(text)} 字，已截断；/history full 查看全文）"
+
+
+def _print_replayed_turn(message: dict, limit: int) -> None:
+    """按正常对话的样式回放一条 assistant 消息：思考占位 + [回答] + 统计行。"""
+    content = (message.get("content") or "").rstrip("\n")
+    reasoning = message.get("reasoning") or ""
+
+    if reasoning:
+        print(
+            _colorize("[思考] ", YELLOW)
+            + _colorize(f"（思考 {len(reasoning)} 字，已省略）", DIM)
+        )
+    if content:
+        print(_colorize("[回答] ", GREEN) + _clip_block(content, limit))
+    else:
+        print(_colorize("[回答] ", GREEN) + _colorize("（空，未进入上下文）", DIM))
+
+    timings = message.get("timings") or {}
+    print_stats(
+        {
+            "elapsed": timings.get("elapsed"),
+            "ttft": timings.get("ttft"),
+            "reasoning_chars": len(reasoning),
+            "answer_chars": len(content),
+            "usage": message.get("usage") or {},
+        }
+    )
+    if message.get("status"):
+        print(_colorize("[已中断] 该轮已从上下文回退，记录仅存档（/tree 可找回）", RED))
+
+
+def print_transcript(session: Session, full: bool = False, last: int = 0) -> None:
+    """把当前分支上的历史消息按正常对话的样式回放，用于继续/切换会话时看清上下文。
+
+    full=True 打印完整正文；last>0 只回放最近 last 条（正文仍按默认长度截断）。
+    """
+    rows = [
+        entry for entry in session.path_entries()
+        if entry.get("type") in {"message", "error"}
+    ]
+
+    if last > 0:
+        rows = rows[-last:]
+    if not rows:
+        print(_colorize("[历史] 当前分支还没有消息", CYAN))
+        return
+
+    context_count, context_chars = context_info(session)
+    title = "历史记录（当前分支" + (f"，最近 {len(rows)} 条" if last > 0 else "") + "）"
+    print(_colorize(f"{title} · 上下文 {context_count} 条 / {context_chars} 字", CYAN))
+    print(_colorize("─" * 60, DIM))
+
+    limit = 0 if full else TRANSCRIPT_LIMIT
+    for entry in rows:
+        if entry.get("type") == "error":
+            body = _clip_block(str(entry.get("message") or ""), limit)
+            print(_colorize("[错误] ", RED) + _colorize(body, RED))
+            print()
+            continue
+
+        message = entry.get("message") or {}
+        if message.get("role") == "user":
+            content = (message.get("content") or "").rstrip("\n")
+            print(_colorize("你 > ", GREEN) + _clip_block(content, limit))
+            continue
+
+        _print_replayed_turn(message, limit)
+        print()
+
+
 def print_session_brief(session: Session, is_new: bool) -> None:
     if is_new:
         print(
@@ -1133,6 +1212,21 @@ def print_session_brief(session: Session, is_new: bool) -> None:
             CYAN,
         )
     )
+
+
+def announce_resumed(session: Session) -> None:
+    """继续/切换会话后的开场：恢复采样设置、会话摘要、历史正文。"""
+    snapshot = restore_sampling(session)
+    if snapshot:
+        print(
+            _colorize(
+                f"已恢复上次设置：预设 {SAMPLING_PRESET} · 思考 {'开' if ENABLE_THINKING else '关'} · "
+                + compact_sampling(active_sampling()),
+                CYAN,
+            )
+        )
+    print_session_brief(session, False)
+    print_transcript(session)
 
 
 def print_session_info(session: Session) -> None:
@@ -1272,6 +1366,7 @@ def do_turn(session: Session, text: str) -> None:
 HELP_TEXT = """\
 /exit            退出
 /tree [u|编号]   显示会话树并切换分支（u = 只看 user 消息）
+/history [N|full] 回放当前分支的历史消息（full = 不截断，N = 只看最近 N 条）
 /new             新开一个会话（当前会话保留，可 /resume 找回）
 /resume          列出已保存会话并切换
 /session         显示当前会话信息
@@ -1297,18 +1392,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     print(_colorize(f"模型 {MODEL}  ·  {BASE_URL}", CYAN))
-    if not is_new:
-        snapshot = restore_sampling(session)
-        if snapshot:
-            print(
-                _colorize(
-                    f"已恢复上次设置：预设 {SAMPLING_PRESET} · 思考 {'开' if ENABLE_THINKING else '关'} · "
-                    + compact_sampling(active_sampling()),
-                    CYAN,
-                )
-            )
-    print_session_brief(session, is_new)
-    print(_colorize("输入内容回车发送；/tree 会话树，/new 新会话，/resume 切换会话，/help 帮助", CYAN))
+    if is_new:
+        print_session_brief(session, True)
+    else:
+        announce_resumed(session)
+    print(_colorize("输入内容回车发送；/tree 会话树，/history 历史，/resume 切换会话，/help 帮助", CYAN))
     print()
 
     pending: dict | None = None
@@ -1386,16 +1474,17 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             session = picked
             pending = None
-            snapshot = restore_sampling(session)
-            if snapshot:
-                print(
-                    _colorize(
-                        f"已恢复上次设置：预设 {SAMPLING_PRESET} · 思考 {'开' if ENABLE_THINKING else '关'} · "
-                        + compact_sampling(active_sampling()),
-                        CYAN,
-                    )
-                )
-            print_session_brief(session, False)
+            announce_resumed(session)
+            continue
+        if cmd == "/history":
+            if arg == "full":
+                print_transcript(session, full=True)
+            elif not arg:
+                print_transcript(session)
+            elif arg.isdigit():
+                print_transcript(session, last=int(arg))
+            else:
+                print(_colorize(f"[用法] /history [N|full]　收到 {arg!r}", CYAN))
             continue
         if cmd == "/session":
             print_session_info(session)

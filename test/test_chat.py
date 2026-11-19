@@ -356,5 +356,71 @@ class TreeNavigationTests(ChatTestBase):
         self.assertIn("重发", out)
 
 
+class HistoryReplayTests(ChatTestBase):
+    def test_continue_prints_transcript(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        code, out = self.run_cli(["/exit"], argv=["--continue"])
+        self.assertEqual(code, 0)
+        self.assertIn("历史记录（当前分支）", out)
+        # 回放格式与正常对话一致：[思考] 只留占位，[回答] 打正文，后跟统计行
+        self.assertIn("你 > 第一句", out)
+        self.assertIn("[思考] （思考 4 字，已省略）", out)
+        self.assertIn("[回答] 回答内容", out)
+        self.assertIn("tokens 10+5=15", out)
+        self.assertNotIn("思考内容", out)
+        self.assertNotIn("[1]", out)
+
+    def test_resume_command_prints_transcript(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        code, out = self.run_cli(["/resume", "1", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertIn("历史记录（当前分支）", out)
+        self.assertIn("第一句", out)
+
+    def test_history_truncates_and_full_shows_all(self) -> None:
+        long_answer = "答" * 1000
+
+        def long_stream(messages):
+            yield "content", long_answer
+            yield "finish", "stop"
+
+        chat.stream_chat = long_stream
+        self.run_cli(["问题", "/exit"])
+
+        _, out = self.run_cli(["/history", "/exit"], argv=["--continue"])
+        self.assertIn("已截断", out)
+        self.assertNotIn(long_answer[: chat.TRANSCRIPT_LIMIT + 1], out)
+
+        _, out = self.run_cli(["/history full", "/exit"], argv=["--continue"])
+        self.assertIn(long_answer, out)
+
+    def test_history_last_n(self) -> None:
+        self.run_cli(["甲", "乙", "/exit"])
+        _, out = self.run_cli(["/history 1", "/exit"], argv=["--continue"])
+        self.assertIn("最近 1 条", out)
+        tail = out.split("最近 1 条", 1)[1]
+        self.assertIn("回答内容", tail)
+        self.assertNotIn("甲", tail)
+
+    def test_history_on_fresh_session(self) -> None:
+        code, out = self.run_cli(["/history", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertIn("还没有消息", out)
+
+    def test_transcript_marks_interrupted_backtracked_turn(self) -> None:
+        def interrupted_stream(messages):
+            yield "content", "半截"
+            raise KeyboardInterrupt
+
+        chat.stream_chat = interrupted_stream
+        self.run_cli(["问题", "/exit"])
+
+        session = chat.load_session(self.only_session())
+        session.leaf = session.entries[-1]["id"]  # 强行把 leaf 指到中断记录，模拟存档状态
+        with redirect_stdout(io.StringIO()) as buf:
+            chat.print_transcript(session)
+        self.assertIn("已中断", buf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
