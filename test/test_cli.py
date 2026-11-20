@@ -494,6 +494,128 @@ class HistoryReplayTests(ChatTestBase):
         self.assertIn("[回答] 半截", buf.getvalue())
 
 
+class CloneCommandTests(ChatTestBase):
+    """`/clone`：把当前活动分支复制成新会话，原文件与分支外的记录都不受影响。"""
+
+    def clone_of(self, source: Path) -> Path:
+        others = [path for path in self.session_files() if path != source]
+        self.assertEqual(len(others), 1, others)
+        return others[0]
+
+    def test_copies_only_the_active_branch(self) -> None:
+        # 1,2 = 第一句；/tree 2 分叉出 3,4；再 /tree 2 留下 leaf 记录 5 并分叉出 6,7，
+        # 3/4 成为废弃支
+        self.run_cli(["第一句", "/tree", "2", "第二句", "/tree", "2", "第三句", "/exit"])
+        source = self.only_session()
+
+        code, out = self.run_cli(["/clone", "/exit"], argv=["--continue"])
+        self.assertEqual(code, 0)
+        clone = self.clone_of(source)
+        self.assertEqual(
+            [obj["id"] for obj in self.messages(clone)], ["1", "2", "6", "7"]
+        )
+        self.assertEqual(
+            [obj["message"]["content"] for obj in self.messages(clone)],
+            ["第一句", "回答内容", "第三句", "回答内容"],
+        )
+        self.assertNotIn("第二句", clone.read_text(encoding="utf-8"))
+        self.assertIn("[已克隆]", out)
+
+    def test_switches_to_the_copy_and_leaves_the_source_untouched(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        source = self.only_session()
+        before = source.read_bytes()
+
+        code, out = self.run_cli(["/clone", "第二句", "/exit"], argv=["--continue"])
+        self.assertEqual(code, 0)
+        self.assertEqual(source.read_bytes(), before)
+
+        clone = self.clone_of(source)
+        self.assertEqual(
+            [obj["message"]["content"] for obj in self.messages(clone)],
+            ["第一句", "回答内容", "第二句", "回答内容"],
+        )
+        clone_id = self.objects(clone)[0]["id"]
+        self.assertIn(f"-s {clone_id}", out)
+
+    def test_header_records_the_source_session(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        source = self.only_session()
+        source_header = self.objects(source)[0]
+
+        self.run_cli(["/clone", "/exit"], argv=["--continue"])
+        header = self.objects(self.clone_of(source))[0]
+
+        self.assertEqual(header["type"], "session")
+        self.assertEqual(header["version"], 1)
+        self.assertNotEqual(header["id"], source_header["id"])
+        self.assertIsNotNone(sessions.parse_dt(header["timestamp"]))
+        self.assertGreaterEqual(
+            sessions.parse_dt(header["timestamp"]),
+            sessions.parse_dt(source_header["timestamp"]),
+        )
+        self.assertEqual(header["system_prompt"], source_header["system_prompt"])
+        self.assertEqual(
+            header["system_prompt_sha256"], source_header["system_prompt_sha256"]
+        )
+        self.assertEqual(
+            header["system_prompt_chars"], source_header["system_prompt_chars"]
+        )
+        self.assertEqual(header["parent_session"], source_header["id"])
+
+    def test_keeps_entry_ids_and_moves_leaf_to_the_last_entry(self) -> None:
+        self.run_cli(["第一句", "/tree", "2", "第二句", "/tree", "2", "第三句", "/exit"])
+        source = self.only_session()
+        self.run_cli(["/clone", "/exit"], argv=["--continue"])
+
+        clone = sessions.load_session(self.clone_of(source))
+        self.assertEqual(
+            [entry["id"] for entry in clone.path_entries()], ["1", "2", "6", "7"]
+        )
+        self.assertEqual(clone.leaf, "7")
+        self.assertEqual(clone.next_seq, 8)  # 空档 id 不复用，后续追加从 8 开始
+        self.assertEqual(
+            [message["content"] for message in clone.context_messages()],
+            ["第一句", "回答内容", "第三句", "回答内容"],
+        )
+
+    def test_empty_branch_creates_nothing(self) -> None:
+        code, out = self.run_cli(["/clone", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.session_files(), [])
+        self.assertIn("无法克隆", out)
+
+    def test_empty_leaf_does_not_touch_the_session(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        source = self.only_session()
+
+        code, out = self.run_cli(["/tree", "0", "/clone", "/exit"], argv=["--continue"])
+        self.assertEqual(code, 0)
+        # /tree 0 本身会写一条 leaf 记录，但 /clone 不能再多出一个文件
+        self.assertEqual(self.session_files(), [source])
+        self.assertEqual(
+            [obj["type"] for obj in self.objects(source)], ["session", "message", "message", "leaf"]
+        )
+        self.assertIn("无法克隆", out)
+
+    def test_session_info_shows_the_source(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        source_id = self.objects()[0]["id"]
+
+        code, out = self.run_cli(["/clone", "/session", "/exit"], argv=["--continue"])
+        self.assertEqual(code, 0)
+        self.assertIn(f"来自    {source_id}", out)
+
+    def test_rejects_arguments(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        source = self.only_session()
+
+        code, out = self.run_cli(["/clone now", "/exit"], argv=["--continue"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.session_files(), [source])
+        self.assertIn("不接受参数", out)
+
+
 class PromptFileTests(ChatTestBase):
     """-p/--prompt-file：进程级换提示词文件，恢复已有会话时提示并忽略。"""
 
@@ -704,8 +826,9 @@ class EntryPointTests(unittest.TestCase):
 
     def test_help_text_lists_every_command(self) -> None:
         for cmd in [
-            "/exit", "/tree", "/history", "/new", "/resume", "/session", "/system",
-            "/params", "/set", "/preset", "/reset", "/think", "/cancel", "/help",
+            "/exit", "/tree", "/history", "/new", "/clone", "/resume", "/session",
+            "/system", "/params", "/set", "/preset", "/reset", "/think", "/cancel",
+            "/help",
         ]:
             self.assertIn(cmd, HELP_TEXT)
 

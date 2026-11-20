@@ -5,7 +5,8 @@
     第 1 行   {"type": "session", ...}   会话头，含系统提示词存档
     之后      每行一条 entry，type ∈ {message, error, leaf}
 
-会话头只记录与本会话绑定、且无法从运行环境重建的东西（id/时间/提示词存档）。
+会话头只记录与本会话绑定、且无法从运行环境重建的东西（id/时间/提示词存档；
+克隆出来的会话另有 parent_session 记录来源会话 id）。
 模型名不存：它由硬编码 + 环境变量决定，属于进程级配置，不从会话恢复。
 
 `config.SESSIONS_DIR` / `config.SESSION_VERSION` 一律按属性访问，别拷贝成局部名。
@@ -13,6 +14,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import sys
@@ -93,11 +95,44 @@ class Session:
         }
         return cls(header, [], None)
 
+    @classmethod
+    def clone_branch(cls, source: "Session") -> "Session":
+        """把 source 的活动分支复制成一个新会话并立即落盘。
+
+        只复制 `source.path_entries()`——从当前 leaf 回溯到根的那一条，分支外的
+        记录不带过去。条目 id/parentId/内容/时间戳一律原样保留，所以副本的 /tree
+        编号和原会话对得上；也正因如此副本的 id 可能不连续，而 next_seq 由最大
+        数字 id 推导，仍然自洽。
+
+        系统提示词沿用 source 的存档（不重读 prompt.md）：这条分支是在那份提示词
+        下产生的。header 里的 parent_session 只记源会话 id，不记路径——`-s <前缀>`
+        本来就按 id 找会话，记路径会在仓库搬移后失效。
+        """
+        path_entries = source.path_entries()
+        if not path_entries:
+            raise SessionError(
+                "当前分支没有可复制的记录（还没发过消息，或用 /tree 切到了空起点）"
+            )
+
+        prompt = source.system_prompt
+        header = {
+            "type": "session",
+            "version": config.SESSION_VERSION,
+            "id": uuid.uuid4().hex[:8],
+            "timestamp": now_iso(),
+            "system_prompt": prompt,
+            "system_prompt_sha256": sha256(prompt),
+            "system_prompt_chars": len(prompt),
+            "parent_session": source.id,
+        }
+        clone = cls(header, copy.deepcopy(path_entries))
+        clone.leaf = clone.entries[-1]["id"]
+        clone._persist_all()
+        return clone
+
     # -- 写入 ----------------------------------------------------------
-    def ensure_file(self) -> None:
-        """惰性创建文件：直到第一条记录才把 header 写盘。"""
-        if self.path is not None:
-            return
+    def _allocate_path(self) -> Path:
+        """按 header 时间戳 + 会话 id 分配一个不冲突的文件路径（不落盘）。"""
         sessions_dir = config.SESSIONS_DIR
         try:
             sessions_dir.mkdir(parents=True, exist_ok=True)
@@ -111,6 +146,13 @@ class Session:
         while path.exists():
             path = sessions_dir / f"{base}-{suffix}.jsonl"
             suffix += 1
+        return path
+
+    def ensure_file(self) -> None:
+        """惰性创建文件：直到第一条记录才把 header 写盘。"""
+        if self.path is not None:
+            return
+        path = self._allocate_path()
         try:
             with open(path, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(json.dumps(self.header, ensure_ascii=False) + "\n")
@@ -136,6 +178,19 @@ class Session:
             raise SessionError(f"写入会话失败 {self.path}：{exc}") from exc
         self.entries.append(entry)
         self.by_id[entry["id"]] = entry
+
+    def _persist_all(self) -> None:
+        """整份会话一次落盘：header + 全部 entries（克隆用，与逐条 append 并列）。"""
+        path = self._allocate_path()
+        try:
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(self.header, ensure_ascii=False) + "\n")
+                for entry in self.entries:
+                    fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                fh.flush()
+        except OSError as exc:
+            raise SessionError(f"无法创建会话文件 {path}：{exc}") from exc
+        self.path = path
 
     def append_message(self, role: str, content: str, **extra) -> dict:
         message = {"role": role, "content": content}

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """会话内的命令分发：把 REPL 读到的 `/命令 参数` 变成对 ChatState 的操作。
 
-`ChatState` 存在的唯一理由：`/new` `/resume` 要换掉当前会话，`/tree` 要产出待
+`ChatState` 存在的唯一理由：`/new` `/clone` `/resume` 要换掉当前会话，`/tree` 要产出待
 重发的 pending 内容，这两个可变状态必须跨越「循环」与「分发」两处，塞进对象比
 `global` 或元组往返干净。
 """
@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from . import config, console, sampling
-from .sessions import Session, pick_session
+from .sessions import Session, SessionError, pick_session
 from .transcript import announce_resumed, print_session_info, print_transcript
 from .tree import handle_tree
 
@@ -20,6 +20,7 @@ HELP_TEXT = """\
 /tree [u|编号]   显示会话树并切换分支（u = 只看 user 消息）
 /history [N]     回放当前分支的历史消息（正文与思考全量，N = 只看最近 N 条）
 /new             新开一个会话（当前会话保留，可 /resume 找回）
+/clone           把当前分支复制成新会话（原会话保留）
 /resume          列出已保存会话并切换
 /session         显示当前会话信息
 /system          显示本会话存档的系统提示词
@@ -66,6 +67,32 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
             console.colorize(
                 f"[新会话] {new_session.id}（尚未保存） · 预设 {sampling.current_preset()} · "
                 f"思考 {'开' if sampling.thinking() else '关'}",
+                console.CYAN,
+            )
+        )
+        return state
+
+    if cmd == "/clone":
+        if arg:
+            print(
+                console.colorize(
+                    f"[用法] /clone 不接受参数：复制当前整条活动分支到新会话　收到 {arg!r}",
+                    console.CYAN,
+                )
+            )
+            return state
+        try:
+            cloned = Session.clone_branch(state.session)
+        except SessionError as exc:
+            print(console.colorize(f"[无法克隆] {exc}", console.RED))
+            return state
+        source_id = state.session.id
+        state.session = cloned
+        state.pending = None
+        name = cloned.path.name if cloned.path else "未保存"
+        print(
+            console.colorize(
+                f"[已克隆] {cloned.id} ← {source_id} · {len(cloned.entries)} 条 · {name}",
                 console.CYAN,
             )
         )

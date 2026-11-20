@@ -147,6 +147,9 @@ def print_session_info(session: Session) -> None:
 
     print(console.colorize("会话信息", console.CYAN))
     print(f"  id      {session.id}")
+    parent_id = session.header.get("parent_session")
+    if parent_id:
+        print(f"  来自    {parent_id}")
     print(f"  创建    {fmt_iso(session.header.get('timestamp'))}")
     print(f"  文件    {session.path if session.path else '(未保存：还没有消息)'}")
     print(
