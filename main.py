@@ -120,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
         print_session_brief(session, True)
     else:
         announce_resumed(session)
-    print(console.colorize("输入内容回车发送；/tree 会话树，/history 历史，/resume 切换会话，/help 帮助", console.CYAN))
+    print(console.colorize("输入内容回车发送；/tree 会话树，/resume 切换会话，/help 帮助", console.CYAN))
     print()
 
     state = ChatState(session)
