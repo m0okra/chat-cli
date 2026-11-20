@@ -226,6 +226,54 @@ class SessionPersistenceTests(ChatTestBase):
         self.assertIsNotNone(picked)
         self.assertEqual(picked.path.resolve(), second.resolve())
 
+    def test_picker_separates_context_and_cumulative_tokens(self) -> None:
+        """picker 的两个 token 口径：上下文只算当前分支最近一次请求，累计数全文件。
+
+        文件里 #3/#4 是被回退掉的旧分支：#4 的 220 只进「累计」，不进「上下文」。
+        """
+        self.sessions_dir.mkdir(parents=True)
+        path = self.sessions_dir / "20260101-000000_abcdef12.jsonl"
+        entries = [
+            {
+                "type": "session", "version": 1, "id": "abcdef12",
+                "timestamp": "2026-01-01T00:00:00+08:00", "model": "m",
+                "system_prompt": "S", "system_prompt_sha256": "x", "system_prompt_chars": 1,
+            },
+            {"type": "message", "id": "1", "parentId": None,
+             "message": {"role": "user", "content": "甲"}},
+            {"type": "message", "id": "2", "parentId": "1",
+             "message": {"role": "assistant", "content": "答1",
+                         "usage": {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110}}},
+            {"type": "message", "id": "3", "parentId": "2",
+             "message": {"role": "user", "content": "乙(旧)"}},
+            {"type": "message", "id": "4", "parentId": "3",
+             "message": {"role": "assistant", "content": "答2(旧)",
+                         "usage": {"prompt_tokens": 200, "completion_tokens": 20, "total_tokens": 220}}},
+            {"type": "leaf", "id": "5", "parentId": "4", "targetId": "2"},
+            {"type": "message", "id": "6", "parentId": "2",
+             "message": {"role": "user", "content": "乙(新)"}},
+            {"type": "message", "id": "7", "parentId": "6",
+             "message": {"role": "assistant", "content": "答2(新)",
+                         "usage": {"prompt_tokens": 130, "completion_tokens": 15, "total_tokens": 145}}},
+        ]
+        path.write_text(
+            "".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in entries),
+            encoding="utf-8",
+        )
+
+        meta = sessions.session_meta(path)
+        self.assertEqual(meta["messages"], 4)  # 分支外 #3/#4 不算条数
+        self.assertEqual(meta["context_tokens"], 145)  # 最近一次请求 130+15
+        self.assertEqual(meta["total_tokens"], 475)  # 110+220+145
+
+        out = io.StringIO()
+        with mock.patch("builtins.input", lambda prompt="": ""), redirect_stdout(out):
+            self.assertIsNone(sessions.pick_session(None))
+        listing = out.getvalue()
+        self.assertIn("上下文", listing)
+        self.assertIn("145", listing)
+        self.assertIn("475", listing)
+
 
 class TurnRollbackTests(ChatTestBase):
     def test_interrupt_keeps_record_and_rolls_back(self) -> None:

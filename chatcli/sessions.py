@@ -295,7 +295,15 @@ def load_session(path: Path) -> Session:
 
 
 def session_meta(path: Path) -> dict | None:
-    """轻量读取：给 /resume 列表用，不构造完整 Session。"""
+    """轻量读取：给 /resume 列表用，不构造完整 Session。
+
+    token 有两个口径，展示时别混：
+    - context_tokens：沿当前 leaf 回溯的分支上，最近一次有效请求的 prompt+completion，
+      近似「此刻的上下文占用」
+    - total_tokens：整份文件里所有请求的累加（含分支外，且历史被每轮重复计入），
+      是「累计开销」，必然远大于上下文占用
+    messages 同理只数当前分支上的消息。
+    """
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             first = fh.readline()
@@ -307,22 +315,54 @@ def session_meta(path: Path) -> dict | None:
                 return None
             if not isinstance(header.get("system_prompt"), str):
                 return None
-            messages = 0
-            tokens = 0
+            total_tokens = 0
             first_user = ""
+            # id -> (parentId, 该条消息进入上下文时的 prompt+completion；不进上下文的记 0)
+            nodes: dict[str, tuple[str | None, int]] = {}
+            leaf: str | None = None
             for line in fh:
                 try:
                     entry = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if not isinstance(entry, dict) or entry.get("type") != "message":
+                if not isinstance(entry, dict):
                     continue
-                messages += 1
+                if entry.get("type") == "leaf":
+                    leaf = entry.get("targetId")
+                    continue
+                if entry.get("type") != "message":
+                    continue
+                entry_id = entry.get("id")
+                if not isinstance(entry_id, str) or not entry_id:
+                    continue
                 message = entry.get("message") or {}
                 if message.get("role") == "user" and not first_user:
                     first_user = str(message.get("content") or "")
                 usage = message.get("usage") or {}
-                tokens += int(usage.get("total_tokens") or 0)
+                total_tokens += int(usage.get("total_tokens") or 0)
+                leaf = entry_id
+                # 与 Session.context_messages() 同口径：中断/异常、空回复都不进上下文
+                entry_tokens = 0
+                prompt_tokens = usage.get("prompt_tokens")
+                in_context = not message.get("status") and bool(message.get("content"))
+                if prompt_tokens is not None and in_context:
+                    entry_tokens = int(prompt_tokens) + int(usage.get("completion_tokens") or 0)
+                nodes[entry_id] = (entry.get("parentId"), entry_tokens)
+
+            if leaf is not None and leaf not in nodes:
+                leaf = None
+            messages = 0
+            context_tokens = 0
+            seen: set[str] = set()
+            current = leaf
+            while current is not None and current in nodes and current not in seen:
+                seen.add(current)
+                messages += 1
+                parent_id, tokens_here = nodes[current]
+                if not context_tokens:
+                    # 分支上最近一次请求的 prompt 已包含全部历史，取到就不用再累加
+                    context_tokens = tokens_here
+                current = parent_id if isinstance(parent_id, str) and parent_id else None
         mtime = datetime.fromtimestamp(path.stat().st_mtime)
     except (OSError, ValueError):
         return None
@@ -330,7 +370,8 @@ def session_meta(path: Path) -> dict | None:
         "path": path,
         "header": header,
         "messages": messages,
-        "tokens": tokens,
+        "context_tokens": context_tokens,
+        "total_tokens": total_tokens,
         "first_user": first_user,
         "mtime": mtime,
     }
@@ -367,12 +408,21 @@ def pick_session(current: Session | None = None) -> Session | None:
         return None
 
     print(console.colorize("已保存的会话（按最后修改倒序）：", console.CYAN))
+    print(
+        console.colorize(
+            "  上下文 = 当前分支最近一次请求的 token（≈此刻占用）；"
+            "累计 = 全文件所有请求之和",
+            console.DIM,
+        )
+    )
     for index, meta in enumerate(metas, 1):
         marker = "  ←当前" if current is not None and current.path == meta["path"] else ""
         preview = console.truncate_display(meta["first_user"] or "(无用户消息)", 36)
         print(
             f"  {index:>2}  {meta['mtime'].strftime('%Y-%m-%d %H:%M')}  "
-            f"{meta['messages']:>3} 条  {meta['tokens']:>6} tok  {preview}{marker}"
+            f"{meta['messages']:>3} 条  "
+            f"上下文 {meta['context_tokens']:>6} token  "
+            f"累计 {meta['total_tokens']:>7} token  {preview}{marker}"
         )
 
     try:
