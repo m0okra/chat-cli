@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""deepseek-flash 流式对话 CLI（带会话树）—— 入口与主循环。
+"""流式对话 CLI（带会话树）—— 入口与主循环。
 
 - 系统提示词来自同目录 prompt.md；新会话把它存档进会话文件，继续会话时从存档重放
 - 会话保存在 sessions/*.jsonl（pi 风格的 id/parentId 树），每条记录立即 append
@@ -32,7 +32,7 @@ from chatcli.turn import do_turn
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="deepseek-flash 流式对话 CLI（带会话树、会话保存/继续）",
+        description="流式对话 CLI（带会话树、会话保存/继续）",
     )
     group = parser.add_mutually_exclusive_group()
     group.add_argument("-c", "--continue", dest="cont", action="store_true",
