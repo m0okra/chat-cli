@@ -1,0 +1,42 @@
+# -*- coding: utf-8 -*-
+"""全局配置：服务端地址/密钥/模型、路径、各处的上限。
+
+路径常量必须由使用方用 `config.SYSTEM_PROMPT_FILE` / `config.SESSIONS_DIR` 这种
+属性访问读取，不要 `from .config import SESSIONS_DIR`——名字一旦被拷贝成局部引用，
+之后再改 config 上的值（测试就是这么干的）代码读到的仍是旧值。
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+# ---------------------------------------------------------------- 服务端
+BASE_URL = "http://127.0.0.1:8080/v1"
+# 优先级：环境变量 CHAT_API_KEY > 下面这个内联默认值
+API_KEY = os.environ.get("CHAT_API_KEY") or ""
+MODEL = "deepseek-flash"
+
+REQUEST_TIMEOUT = (15, 300)  # (连接, 读取) 秒
+
+# ---------------------------------------------------------------- 路径
+# 仓库根目录（chatcli/ 的上一层），prompt.md 与 sessions/ 都在那里
+ROOT_DIR = Path(__file__).resolve().parent.parent
+SYSTEM_PROMPT_FILE = ROOT_DIR / "prompt.md"
+SESSIONS_DIR = ROOT_DIR / "sessions"
+SESSION_VERSION = 1
+
+# ---------------------------------------------------------------- 生成
+MAX_TOKENS = 8192
+THINKING_EFFORT = None      # 该模型支持 "low" / "high" / "max"，None = 不干预
+SHOW_REASONING = True       # 是否打印思考过程
+TRANSCRIPT_LIMIT = 400      # 回放历史时每条消息最多打印的字数（/history full 可看全文）
+
+
+def load_system_prompt() -> str:
+    if not SYSTEM_PROMPT_FILE.is_file():
+        raise SystemExit(f"找不到系统提示词文件：{SYSTEM_PROMPT_FILE}")
+    text = SYSTEM_PROMPT_FILE.read_text(encoding="utf-8").strip()
+    if not text:
+        raise SystemExit(f"系统提示词文件是空的：{SYSTEM_PROMPT_FILE}")
+    return text

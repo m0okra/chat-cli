@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-"""chat.py 的离线测试：不连模型服务，不读写真实的 prompt.md。"""
+"""main.py + chatcli/ 的离线测试：不连模型服务，不读写真实的 prompt.md。
+
+补丁原则：全局状态归谁就补谁——路径补 `config`、采样补 `sampling`、HTTP 补 `api`。
+不要给 `from x import Y` 拷出来的副本赋值，那样改了不生效。
+"""
 
 from __future__ import annotations
 
@@ -18,7 +22,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-import chat
+import main as entry  # noqa: E402  仓库根的入口模块
+from chatcli import api, config, sampling, sessions, transcript, tree  # noqa: E402
+from chatcli.commands import HELP_TEXT  # noqa: E402
 
 
 def read_jsonl(path: Path) -> list[dict]:
@@ -40,29 +46,30 @@ class ChatTestBase(unittest.TestCase):
         self.sessions_dir = base / "sessions"
 
         self._saved = {
-            "SYSTEM_PROMPT_FILE": chat.SYSTEM_PROMPT_FILE,
-            "SESSIONS_DIR": chat.SESSIONS_DIR,
-            "stream_chat": chat.stream_chat,
-            "preset": chat.SAMPLING_PRESET,
-            "overrides": dict(chat.SAMPLING_OVERRIDES),
-            "thinking": chat.ENABLE_THINKING,
+            "SYSTEM_PROMPT_FILE": config.SYSTEM_PROMPT_FILE,
+            "SESSIONS_DIR": config.SESSIONS_DIR,
+            "stream_chat": api.stream_chat,
+            "preset": sampling.current_preset(),
+            "overrides": sampling.overrides(),
+            "thinking": sampling.thinking(),
         }
-        chat.SYSTEM_PROMPT_FILE = self.prompt_file
-        chat.SESSIONS_DIR = self.sessions_dir
-        chat.SAMPLING_PRESET = "think"
-        chat.SAMPLING_OVERRIDES = {}
-        chat.ENABLE_THINKING = True
+        config.SYSTEM_PROMPT_FILE = self.prompt_file
+        config.SESSIONS_DIR = self.sessions_dir
+        sampling.set_preset("think")
+        sampling.clear_overrides()
+        sampling.set_thinking(True)
+        api.stream_chat = self._fake_stream
 
         self.requests: list[list[dict]] = []
-        chat.stream_chat = self._fake_stream
 
     def tearDown(self) -> None:
-        chat.SYSTEM_PROMPT_FILE = self._saved["SYSTEM_PROMPT_FILE"]
-        chat.SESSIONS_DIR = self._saved["SESSIONS_DIR"]
-        chat.stream_chat = self._saved["stream_chat"]
-        chat.SAMPLING_PRESET = self._saved["preset"]
-        chat.SAMPLING_OVERRIDES = self._saved["overrides"]
-        chat.ENABLE_THINKING = self._saved["thinking"]
+        config.SYSTEM_PROMPT_FILE = self._saved["SYSTEM_PROMPT_FILE"]
+        config.SESSIONS_DIR = self._saved["SESSIONS_DIR"]
+        api.stream_chat = self._saved["stream_chat"]
+        sampling.set_preset(self._saved["preset"])
+        sampling.clear_overrides()
+        sampling.apply_overrides(self._saved["overrides"])
+        sampling.set_thinking(self._saved["thinking"])
 
     # -- helpers -------------------------------------------------------
     def _fake_stream(self, messages):
@@ -84,11 +91,11 @@ class ChatTestBase(unittest.TestCase):
                 raise EOFError
 
         with mock.patch("builtins.input", fake_input), redirect_stdout(output):
-            code = chat.main(argv or [])
+            code = entry.main(argv or [])
         return code, output.getvalue()
 
     def session_files(self) -> list[Path]:
-        return sorted(chat.SESSIONS_DIR.glob("*.jsonl"))
+        return sorted(config.SESSIONS_DIR.glob("*.jsonl"))
 
     def only_session(self) -> Path:
         files = self.session_files()
@@ -166,17 +173,17 @@ class SessionPersistenceTests(ChatTestBase):
 
     def test_session_restores_sampling(self) -> None:
         self.run_cli(["/set temperature=0.42", "/think off", "问题", "/exit"])
-        self.assertAlmostEqual(chat.SAMPLING_OVERRIDES["temperature"], 0.42)
-        self.assertFalse(chat.ENABLE_THINKING)
+        self.assertAlmostEqual(sampling.overrides()["temperature"], 0.42)
+        self.assertFalse(sampling.thinking())
 
-        chat.SAMPLING_PRESET = "think"
-        chat.SAMPLING_OVERRIDES = {}
-        chat.ENABLE_THINKING = True
+        sampling.set_preset("think")
+        sampling.clear_overrides()
+        sampling.set_thinking(True)
 
         code, out = self.run_cli(["/exit"], argv=["--continue"])
         self.assertEqual(code, 0)
-        self.assertAlmostEqual(chat.SAMPLING_OVERRIDES["temperature"], 0.42)
-        self.assertFalse(chat.ENABLE_THINKING)
+        self.assertAlmostEqual(sampling.overrides()["temperature"], 0.42)
+        self.assertFalse(sampling.thinking())
         self.assertIn("已恢复上次设置", out)
 
     def test_corrupt_line_is_skipped(self) -> None:
@@ -185,25 +192,25 @@ class SessionPersistenceTests(ChatTestBase):
         with path.open("a", encoding="utf-8") as fh:
             fh.write("{broken json\n")
 
-        session = chat.load_session(path)
+        session = sessions.load_session(path)
         self.assertEqual(len(session.context_messages()), 2)
 
     def test_corrupt_header_is_rejected(self) -> None:
         self.sessions_dir.mkdir(parents=True)
         path = self.sessions_dir / "bad.jsonl"
         path.write_text("hello\n", encoding="utf-8")
-        with self.assertRaises(chat.SessionError):
-            chat.load_session(path)
+        with self.assertRaises(sessions.SessionError):
+            sessions.load_session(path)
 
     def test_prefix_lookup(self) -> None:
         self.run_cli(["问题", "/exit"])
         path = self.only_session()
         session_id = read_jsonl(path)[0]["id"]
 
-        found = chat.find_session_by_prefix(session_id[:4])
+        found = sessions.find_session_by_prefix(session_id[:4])
         self.assertEqual(found.resolve(), path.resolve())
-        with self.assertRaises(chat.SessionError):
-            chat.find_session_by_prefix("zzzzzz")
+        with self.assertRaises(sessions.SessionError):
+            sessions.find_session_by_prefix("zzzzzz")
 
     def test_picker_returns_selected_session(self) -> None:
         self.run_cli(["甲", "/exit"])
@@ -215,7 +222,7 @@ class SessionPersistenceTests(ChatTestBase):
         os.utime(second, (2000, 2000))
 
         with mock.patch("builtins.input", lambda prompt="": "1"), redirect_stdout(io.StringIO()):
-            picked = chat.pick_session(None)
+            picked = sessions.pick_session(None)
         self.assertIsNotNone(picked)
         self.assertEqual(picked.path.resolve(), second.resolve())
 
@@ -226,7 +233,7 @@ class TurnRollbackTests(ChatTestBase):
             yield "content", "半截"
             raise KeyboardInterrupt
 
-        chat.stream_chat = interrupted_stream
+        api.stream_chat = interrupted_stream
         code, out = self.run_cli(["问题", "/exit"])
         self.assertEqual(code, 0)
 
@@ -236,7 +243,7 @@ class TurnRollbackTests(ChatTestBase):
         self.assertEqual(messages[1]["message"]["content"], "半截")
         self.assertIsNone(self.leaves()[-1]["targetId"])
 
-        session = chat.load_session(self.only_session())
+        session = sessions.load_session(self.only_session())
         self.assertEqual(session.context_messages(), [])
         self.assertIn("已中断", out)
 
@@ -245,7 +252,7 @@ class TurnRollbackTests(ChatTestBase):
             yield "content", "部分"
             raise RuntimeError("HTTP 500: " + "x" * 400)
 
-        chat.stream_chat = failing_stream
+        api.stream_chat = failing_stream
         code, _ = self.run_cli(["问题", "/exit"])
         self.assertEqual(code, 0)
 
@@ -264,7 +271,7 @@ class TurnRollbackTests(ChatTestBase):
         def empty_stream(messages):
             yield "finish", "length"
 
-        chat.stream_chat = empty_stream
+        api.stream_chat = empty_stream
         self.run_cli(["问题", "/exit"])
 
         errors = [obj for obj in self.objects() if obj["type"] == "error"]
@@ -277,7 +284,7 @@ class TurnRollbackTests(ChatTestBase):
             yield "content", ""
             raise RuntimeError("boom")
 
-        chat.stream_chat = failing_stream
+        api.stream_chat = failing_stream
         self.run_cli(["问题", "/exit"])
         error_id = [obj for obj in self.objects() if obj["type"] == "error"][0]["id"]
 
@@ -335,7 +342,7 @@ class TreeNavigationTests(ChatTestBase):
         self.assertEqual(messages[2]["message"]["content"], "新根问题")
         self.assertIsNone(messages[2]["parentId"])
 
-        session = chat.load_session(self.only_session())
+        session = sessions.load_session(self.only_session())
         self.assertEqual(
             [m["content"] for m in session.context_messages()],
             ["新根问题", "回答内容"],
@@ -343,8 +350,8 @@ class TreeNavigationTests(ChatTestBase):
 
     def test_user_only_tree_folds_to_users(self) -> None:
         self.run_cli(["第一句", "/exit"])
-        session = chat.load_session(self.only_session())
-        nodes, _children, roots = chat.build_tree(session, user_only=True)
+        session = sessions.load_session(self.only_session())
+        nodes, _children, roots = tree.build_tree(session, user_only=True)
         self.assertEqual([node["message"]["role"] for node in nodes], ["user"])
         self.assertEqual(len(roots), 1)
 
@@ -384,12 +391,12 @@ class HistoryReplayTests(ChatTestBase):
             yield "content", long_answer
             yield "finish", "stop"
 
-        chat.stream_chat = long_stream
+        api.stream_chat = long_stream
         self.run_cli(["问题", "/exit"])
 
         _, out = self.run_cli(["/history", "/exit"], argv=["--continue"])
         self.assertIn("已截断", out)
-        self.assertNotIn(long_answer[: chat.TRANSCRIPT_LIMIT + 1], out)
+        self.assertNotIn(long_answer[: config.TRANSCRIPT_LIMIT + 1], out)
 
         _, out = self.run_cli(["/history full", "/exit"], argv=["--continue"])
         self.assertIn(long_answer, out)
@@ -412,14 +419,29 @@ class HistoryReplayTests(ChatTestBase):
             yield "content", "半截"
             raise KeyboardInterrupt
 
-        chat.stream_chat = interrupted_stream
+        api.stream_chat = interrupted_stream
         self.run_cli(["问题", "/exit"])
 
-        session = chat.load_session(self.only_session())
+        session = sessions.load_session(self.only_session())
         session.leaf = session.entries[-1]["id"]  # 强行把 leaf 指到中断记录，模拟存档状态
         with redirect_stdout(io.StringIO()) as buf:
-            chat.print_transcript(session)
+            transcript.print_transcript(session)
         self.assertIn("已中断", buf.getvalue())
+
+
+class EntryPointTests(unittest.TestCase):
+    def test_help_exits_zero(self) -> None:
+        with redirect_stdout(io.StringIO()) as buf, self.assertRaises(SystemExit) as ctx:
+            entry.main(["--help"])
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertIn("--continue", buf.getvalue())
+
+    def test_help_text_lists_every_command(self) -> None:
+        for cmd in [
+            "/exit", "/tree", "/history", "/new", "/resume", "/session", "/system",
+            "/params", "/set", "/preset", "/reset", "/think", "/cancel", "/help",
+        ]:
+            self.assertIn(cmd, HELP_TEXT)
 
 
 if __name__ == "__main__":

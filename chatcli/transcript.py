@@ -1,0 +1,160 @@
+# -*- coding: utf-8 -*-
+"""历史回放与会话摘要：继续/切换会话时让人看清当前分支上有什么。"""
+
+from __future__ import annotations
+
+from . import config, console, sampling
+from .session_info import (
+    context_info,
+    count_branches,
+    last_sampling,
+    prompt_status,
+    restore_sampling,
+    session_tokens,
+)
+from .sessions import Session, fmt_iso
+from .turn import print_stats
+
+
+def clip_block(text: str, limit: int) -> str:
+    """按字数截断正文，limit <= 0 表示不截断。"""
+    if limit <= 0 or len(text) <= limit:
+        return text
+    return f"{text[:limit]}…（原文共 {len(text)} 字，已截断；/history full 查看全文）"
+
+
+def _print_replayed_turn(message: dict, limit: int) -> None:
+    """按正常对话的样式回放一条 assistant 消息：思考占位 + [回答] + 统计行。"""
+    content = (message.get("content") or "").rstrip("\n")
+    reasoning = message.get("reasoning") or ""
+
+    if reasoning:
+        print(
+            console.colorize("[思考] ", console.YELLOW)
+            + console.colorize(f"（思考 {len(reasoning)} 字，已省略）", console.DIM)
+        )
+    if content:
+        print(console.colorize("[回答] ", console.GREEN) + clip_block(content, limit))
+    else:
+        print(console.colorize("[回答] ", console.GREEN) + console.colorize("（空，未进入上下文）", console.DIM))
+
+    timings = message.get("timings") or {}
+    print_stats(
+        {
+            "elapsed": timings.get("elapsed"),
+            "ttft": timings.get("ttft"),
+            "reasoning_chars": len(reasoning),
+            "answer_chars": len(content),
+            "usage": message.get("usage") or {},
+        }
+    )
+    if message.get("status"):
+        print(console.colorize("[已中断] 该轮已从上下文回退，记录仅存档（/tree 可找回）", console.RED))
+
+
+def print_transcript(session: Session, full: bool = False, last: int = 0) -> None:
+    """把当前分支上的历史消息按正常对话的样式回放，用于继续/切换会话时看清上下文。
+
+    full=True 打印完整正文；last>0 只回放最近 last 条（正文仍按默认长度截断）。
+    """
+    rows = [
+        entry for entry in session.path_entries()
+        if entry.get("type") in {"message", "error"}
+    ]
+
+    if last > 0:
+        rows = rows[-last:]
+    if not rows:
+        print(console.colorize("[历史] 当前分支还没有消息", console.CYAN))
+        return
+
+    context_count, context_chars = context_info(session)
+    title = "历史记录（当前分支" + (f"，最近 {len(rows)} 条" if last > 0 else "") + "）"
+    print(console.colorize(f"{title} · 上下文 {context_count} 条 / {context_chars} 字", console.CYAN))
+    print(console.colorize("─" * 60, console.DIM))
+
+    limit = 0 if full else config.TRANSCRIPT_LIMIT
+    for entry in rows:
+        if entry.get("type") == "error":
+            body = clip_block(str(entry.get("message") or ""), limit)
+            print(console.colorize("[错误] ", console.RED) + console.colorize(body, console.RED))
+            print()
+            continue
+
+        message = entry.get("message") or {}
+        if message.get("role") == "user":
+            content = (message.get("content") or "").rstrip("\n")
+            print(console.colorize("你 > ", console.GREEN) + clip_block(content, limit))
+            continue
+
+        _print_replayed_turn(message, limit)
+        print()
+
+
+def _sampling_line() -> str:
+    return (
+        f"预设 {sampling.current_preset()} · 思考 {'开' if sampling.thinking() else '关'} · "
+        + sampling.compact_sampling(sampling.active())
+    )
+
+
+def print_session_brief(session: Session, is_new: bool) -> None:
+    if is_new:
+        print(
+            console.colorize(
+                f"会话 新会话 {session.id}（尚未保存） · 提示词存档 {len(session.system_prompt)} 字",
+                console.CYAN,
+            )
+        )
+    else:
+        name = session.path.name if session.path else "未保存"
+        print(
+            console.colorize(
+                f"会话 {session.id} · {fmt_iso(session.header.get('timestamp'))} · {name}",
+                console.CYAN,
+            )
+        )
+        print(
+            console.colorize(
+                f"提示词 存档 {len(session.system_prompt)} 字 · {prompt_status(session)}",
+                console.CYAN,
+            )
+        )
+    print(console.colorize(f"采样 {_sampling_line()}", console.CYAN))
+
+
+def announce_resumed(session: Session) -> None:
+    """继续/切换会话后的开场：恢复采样设置、会话摘要、历史正文。"""
+    snapshot = restore_sampling(session)
+    if snapshot:
+        print(console.colorize(f"已恢复上次设置：{_sampling_line()}", console.CYAN))
+    print_session_brief(session, False)
+    print_transcript(session)
+
+
+def print_session_info(session: Session) -> None:
+    context_count, context_chars = context_info(session)
+    total_messages = sum(1 for e in session.entries if e.get("type") == "message")
+    prompt_tokens, completion_tokens, total_tokens = session_tokens(session)
+
+    print(console.colorize("会话信息", console.CYAN))
+    print(f"  id      {session.id}")
+    print(f"  创建    {fmt_iso(session.header.get('timestamp'))}")
+    print(f"  文件    {session.path if session.path else '(未保存：还没有消息)'}")
+    print(
+        f"  消息    {total_messages} 条（上下文 {context_count} 条 / {context_chars} 字）"
+        f" · 分支 {count_branches(session)}"
+    )
+    if prompt_tokens or completion_tokens or total_tokens:
+        print(f"  tokens  {prompt_tokens}+{completion_tokens}={total_tokens}")
+    print(f"  提示词  存档 {len(session.system_prompt)} 字 · {prompt_status(session)}")
+    print(f"  模型    {session.header.get('model')}（当前 {config.MODEL}）")
+
+    snapshot = last_sampling(session)
+    if snapshot:
+        thinking = snapshot.get("thinking", True)
+        effective = snapshot.get("effective") or {}
+        print(
+            f"  上次采样 预设 {snapshot.get('preset')} · 思考 {'开' if thinking else '关'}"
+            + (f" · {sampling.compact_sampling(effective)}" if effective else "")
+        )

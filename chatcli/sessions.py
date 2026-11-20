@@ -1,0 +1,392 @@
+# -*- coding: utf-8 -*-
+"""会话存储：一条会话 = 一个 JSONL 文件，entries 通过 id/parentId 组成树。
+
+文件格式（version 1）：
+    第 1 行   {"type": "session", ...}   会话头，含系统提示词存档
+    之后      每行一条 entry，type ∈ {message, error, leaf}
+
+`config.SESSIONS_DIR` / `config.SESSION_VERSION` 一律按属性访问，别拷贝成局部名。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+import uuid
+from datetime import datetime
+from pathlib import Path
+
+from . import config, console
+
+
+class SessionError(Exception):
+    """会话文件无法读取/写入时抛出。"""
+
+
+# ---------------------------------------------------------------- 小工具
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def parse_dt(value) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def fmt_iso(value) -> str:
+    dt = parse_dt(value)
+    return dt.strftime("%Y-%m-%d %H:%M") if dt else str(value or "")
+
+
+def sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def node_label(node_id: str | None) -> str:
+    return f"#{node_id}" if node_id is not None else "空起点"
+
+
+# ---------------------------------------------------------------- Session
+
+
+class Session:
+    """一条会话 = 一个 JSONL 文件；entries 通过 id/parentId 组成树。"""
+
+    def __init__(self, header: dict, entries: list[dict], path: Path | None = None):
+        self.header = header
+        self.entries = entries
+        self.path = path
+        self.by_id: dict[str, dict] = {e["id"]: e for e in entries}
+        numeric = [int(e["id"]) for e in entries if str(e.get("id", "")).isdigit()]
+        self.next_seq = (max(numeric) if numeric else 0) + 1
+        self.leaf: str | None = None
+
+    # -- 基本属性 ------------------------------------------------------
+    @property
+    def id(self) -> str:
+        return str(self.header.get("id", ""))
+
+    @property
+    def system_prompt(self) -> str:
+        return str(self.header.get("system_prompt", ""))
+
+    @classmethod
+    def create(cls, system_prompt: str) -> "Session":
+        header = {
+            "type": "session",
+            "version": config.SESSION_VERSION,
+            "id": uuid.uuid4().hex[:8],
+            "timestamp": now_iso(),
+            "model": config.MODEL,
+            "system_prompt": system_prompt,
+            "system_prompt_sha256": sha256(system_prompt),
+            "system_prompt_chars": len(system_prompt),
+        }
+        return cls(header, [], None)
+
+    # -- 写入 ----------------------------------------------------------
+    def ensure_file(self) -> None:
+        """惰性创建文件：直到第一条记录才把 header 写盘。"""
+        if self.path is not None:
+            return
+        sessions_dir = config.SESSIONS_DIR
+        try:
+            sessions_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise SessionError(f"无法创建会话目录 {sessions_dir}：{exc}") from exc
+
+        created = parse_dt(self.header.get("timestamp")) or datetime.now()
+        base = f"{created.strftime('%Y%m%d-%H%M%S')}_{self.id}"
+        path = sessions_dir / f"{base}.jsonl"
+        suffix = 2
+        while path.exists():
+            path = sessions_dir / f"{base}-{suffix}.jsonl"
+            suffix += 1
+        try:
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(self.header, ensure_ascii=False) + "\n")
+                fh.flush()
+        except OSError as exc:
+            raise SessionError(f"无法创建会话文件 {path}：{exc}") from exc
+        self.path = path
+
+    def _new_entry(self, entry_type: str, **fields) -> dict:
+        entry = {"type": entry_type, "id": str(self.next_seq), "timestamp": now_iso()}
+        self.next_seq += 1
+        entry.update(fields)
+        return entry
+
+    def _write(self, entry: dict) -> None:
+        self.ensure_file()
+        assert self.path is not None
+        try:
+            with open(self.path, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                fh.flush()
+        except OSError as exc:
+            raise SessionError(f"写入会话失败 {self.path}：{exc}") from exc
+        self.entries.append(entry)
+        self.by_id[entry["id"]] = entry
+
+    def append_message(self, role: str, content: str, **extra) -> dict:
+        message = {"role": role, "content": content}
+        message.update(extra)
+        entry = self._new_entry("message", parentId=self.leaf, message=message)
+        self._write(entry)
+        self.leaf = entry["id"]
+        return entry
+
+    def append_error(self, message: str, parent_id: str | None) -> dict:
+        entry = self._new_entry("error", parentId=parent_id, message=message)
+        self._write(entry)
+        return entry
+
+    def set_leaf(self, target_id: str | None) -> None:
+        if target_id is not None and target_id not in self.by_id:
+            raise SessionError(f"目标节点不存在：{target_id}")
+        if target_id == self.leaf:
+            return
+        entry = self._new_entry("leaf", parentId=self.leaf, targetId=target_id)
+        self._write(entry)
+        self.leaf = target_id
+
+    # -- 读取 ----------------------------------------------------------
+    def path_entries(self) -> list[dict]:
+        """从当前 leaf 回溯到根，返回根→叶顺序的 entry 列表。"""
+        if self.leaf is None:
+            return []
+        path: list[dict] = []
+        seen: set[str] = set()
+        current = self.by_id.get(self.leaf)
+        while current is not None and current["id"] not in seen:
+            seen.add(current["id"])
+            path.append(current)
+            parent_id = current.get("parentId")
+            current = self.by_id.get(parent_id) if parent_id else None
+        path.reverse()
+        return path
+
+    def active_ids(self) -> set[str]:
+        return {
+            e["id"] for e in self.path_entries()
+            if e.get("type") == "message"
+        }
+
+    def context_messages(self) -> list[dict]:
+        """当前分支上真正发给模型的消息（不含 system）。"""
+        messages: list[dict] = []
+        for entry in self.path_entries():
+            if entry.get("type") != "message":
+                continue
+            message = entry.get("message") or {}
+            if message.get("role") == "assistant" and message.get("status"):
+                continue  # 中断/异常记录只存档，不回传
+            content = message.get("content") or ""
+            if not content:
+                continue
+            messages.append({"role": message.get("role"), "content": content})
+        return messages
+
+
+# ---------------------------------------------------------------- 目录索引
+
+
+def session_files() -> list[Path]:
+    sessions_dir = config.SESSIONS_DIR
+    if not sessions_dir.is_dir():
+        return []
+    try:
+        files = [p for p in sessions_dir.glob("*.jsonl") if p.is_file()]
+        files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return []
+    return files
+
+
+def latest_session_path() -> Path | None:
+    files = session_files()
+    return files[0] if files else None
+
+
+def load_session(path: Path) -> Session:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SessionError(f"读取会话失败 {path}：{exc}") from exc
+
+    header: dict | None = None
+    raw_entries: list[dict] = []
+    skipped = 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            skipped += 1
+            continue
+        if not isinstance(obj, dict):
+            skipped += 1
+            continue
+        if header is None:
+            if obj.get("type") != "session":
+                raise SessionError("会话头缺失或损坏（首行不是 session）")
+            header = obj
+            continue
+        raw_entries.append(obj)
+
+    if header is None:
+        raise SessionError("空文件或缺少会话头")
+
+    version = header.get("version", 1)
+    if version != config.SESSION_VERSION:
+        raise SessionError(f"不支持的会话版本 {version}（本程序支持 {config.SESSION_VERSION}）")
+    if not str(header.get("id", "")).strip():
+        raise SessionError("会话头缺少 id")
+    if not parse_dt(header.get("timestamp")):
+        raise SessionError("会话头缺少合法的 timestamp")
+    if not isinstance(header.get("system_prompt"), str) or not header["system_prompt"].strip():
+        raise SessionError("会话头缺少 system_prompt（本版本的会话必须存档系统提示词）")
+
+    entries: list[dict] = []
+    seen: set[str] = set()
+    for entry in raw_entries:
+        entry_id = entry.get("id")
+        if not isinstance(entry_id, str) or not entry_id:
+            skipped += 1
+            continue
+        if entry_id in seen:
+            skipped += 1
+            continue
+        if entry.get("type") not in {"message", "error", "leaf"}:
+            continue
+        seen.add(entry_id)
+        entries.append(entry)
+
+    if skipped:
+        print(
+            console.colorize(f"[警告] {path.name} 有 {skipped} 行/条记录无法解析，已跳过", console.YELLOW),
+            file=sys.stderr,
+        )
+
+    session = Session(header, entries, path)
+
+    leaf: str | None = None
+    for entry in entries:
+        if entry.get("type") == "leaf":
+            leaf = entry.get("targetId")
+        elif entry.get("type") == "message":
+            leaf = entry["id"]  # 追加消息时 leaf 总是指向最新的消息
+    if leaf is not None and leaf not in session.by_id:
+        print(
+            console.colorize(f"[警告] {path.name} 的 leaf 指向不存在的节点 {leaf}，已回到空起点", console.YELLOW),
+            file=sys.stderr,
+        )
+        leaf = None
+    session.leaf = leaf
+    return session
+
+
+def session_meta(path: Path) -> dict | None:
+    """轻量读取：给 /resume 列表用，不构造完整 Session。"""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            first = fh.readline()
+            try:
+                header = json.loads(first)
+            except json.JSONDecodeError:
+                return None
+            if not isinstance(header, dict) or header.get("type") != "session":
+                return None
+            if not isinstance(header.get("system_prompt"), str):
+                return None
+            messages = 0
+            tokens = 0
+            first_user = ""
+            for line in fh:
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(entry, dict) or entry.get("type") != "message":
+                    continue
+                messages += 1
+                message = entry.get("message") or {}
+                if message.get("role") == "user" and not first_user:
+                    first_user = str(message.get("content") or "")
+                usage = message.get("usage") or {}
+                tokens += int(usage.get("total_tokens") or 0)
+        mtime = datetime.fromtimestamp(path.stat().st_mtime)
+    except (OSError, ValueError):
+        return None
+    return {
+        "path": path,
+        "header": header,
+        "messages": messages,
+        "tokens": tokens,
+        "first_user": first_user,
+        "mtime": mtime,
+    }
+
+
+def find_session_by_prefix(value: str) -> Path:
+    value = value.strip()
+    if not value:
+        raise SessionError("--session 需要一个文件名或会话 id 前缀")
+    direct = Path(value)
+    if direct.is_file():
+        return direct
+
+    matches: dict[str, Path] = {}
+    for path in session_files():
+        session_id = path.stem.rsplit("_", 1)[-1]
+        if path.name == value or path.name.startswith(value) or session_id.startswith(value):
+            matches[str(path)] = path
+
+    if len(matches) == 1:
+        return next(iter(matches.values()))
+    if len(matches) > 1:
+        listing = "\n".join(f"  {p.name}" for p in list(matches.values())[:10])
+        raise SessionError(f"前缀 {value!r} 命中多个会话：\n{listing}")
+    raise SessionError(
+        f"找不到会话：{value!r}（{config.SESSIONS_DIR} 下没有匹配的文件或 id）"
+    )
+
+
+def pick_session(current: Session | None = None) -> Session | None:
+    metas = [m for m in (session_meta(p) for p in session_files()) if m]
+    if not metas:
+        print(console.colorize("[提示] 没有可用的已保存会话", console.CYAN))
+        return None
+
+    print(console.colorize("已保存的会话（按最后修改倒序）：", console.CYAN))
+    for index, meta in enumerate(metas, 1):
+        marker = "  ←当前" if current is not None and current.path == meta["path"] else ""
+        preview = console.truncate_display(meta["first_user"] or "(无用户消息)", 36)
+        print(
+            f"  {index:>2}  {meta['mtime'].strftime('%Y-%m-%d %H:%M')}  "
+            f"{meta['messages']:>3} 条  {meta['tokens']:>6} tok  {preview}{marker}"
+        )
+
+    try:
+        choice = input(console.colorize("选择会话编号（回车取消）> ", console.CYAN)).strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return None
+    if not choice:
+        return None
+    if not choice.isdigit() or not 1 <= int(choice) <= len(metas):
+        print(console.colorize(f"[无效编号] {choice}", console.RED))
+        return None
+    try:
+        return load_session(metas[int(choice) - 1]["path"])
+    except SessionError as exc:
+        print(console.colorize(f"[无法打开] {exc}", console.RED))
+        return None
