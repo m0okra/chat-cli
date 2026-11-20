@@ -18,7 +18,7 @@ from .tree import handle_tree
 HELP_TEXT = """\
 /exit            退出
 /tree [u|编号]   显示会话树并切换分支（u = 只看 user 消息）
-/history [N|full] 回放当前分支的历史消息（full = 不截断，N = 只看最近 N 条）
+/history [N]     回放当前分支的历史消息（正文与思考全量，N = 只看最近 N 条）
 /new             新开一个会话（当前会话保留，可 /resume 找回）
 /resume          列出已保存会话并切换
 /session         显示当前会话信息
@@ -81,14 +81,12 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         return state
 
     if cmd == "/history":
-        if arg == "full":
-            print_transcript(state.session, full=True)
-        elif not arg:
+        if not arg:
             print_transcript(state.session)
         elif arg.isdigit():
             print_transcript(state.session, last=int(arg))
         else:
-            print(console.colorize(f"[用法] /history [N|full]　收到 {arg!r}", console.CYAN))
+            print(console.colorize(f"[用法] /history [N]（正文与思考总是全量）　收到 {arg!r}", console.CYAN))
         return state
 
     if cmd == "/session":

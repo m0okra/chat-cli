@@ -29,8 +29,7 @@ SESSION_VERSION = 1
 # ---------------------------------------------------------------- 生成
 MAX_TOKENS = 8192
 THINKING_EFFORT = None      # 该模型支持 "low" / "high" / "max"，None = 不干预
-SHOW_REASONING = True       # 是否打印思考过程
-TRANSCRIPT_LIMIT = 400      # 回放历史时每条消息最多打印的字数（/history full 可看全文）
+SHOW_REASONING = True       # 是否打印思考过程（含 /resume 与 /history 的回放）
 
 
 def load_system_prompt() -> str:

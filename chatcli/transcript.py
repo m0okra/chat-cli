@@ -16,25 +16,18 @@ from .sessions import Session, fmt_iso
 from .turn import print_stats
 
 
-def clip_block(text: str, limit: int) -> str:
-    """按字数截断正文，limit <= 0 表示不截断。"""
-    if limit <= 0 or len(text) <= limit:
-        return text
-    return f"{text[:limit]}…（原文共 {len(text)} 字，已截断；/history full 查看全文）"
-
-
-def _print_replayed_turn(message: dict, limit: int) -> None:
-    """按正常对话的样式回放一条 assistant 消息：思考占位 + [回答] + 统计行。"""
+def _print_replayed_turn(message: dict) -> None:
+    """按正常对话的样式回放一条 assistant 消息：思考全文 + [回答] + 统计行。"""
     content = (message.get("content") or "").rstrip("\n")
     reasoning = message.get("reasoning") or ""
 
-    if reasoning:
+    if reasoning and config.SHOW_REASONING:
         print(
             console.colorize("[思考] ", console.YELLOW)
-            + console.colorize(f"（思考 {len(reasoning)} 字，已省略）", console.DIM)
+            + console.colorize(reasoning, console.DIM)
         )
     if content:
-        print(console.colorize("[回答] ", console.GREEN) + clip_block(content, limit))
+        print(console.colorize("[回答] ", console.GREEN) + content)
     else:
         print(console.colorize("[回答] ", console.GREEN) + console.colorize("（空，未进入上下文）", console.DIM))
 
@@ -52,10 +45,11 @@ def _print_replayed_turn(message: dict, limit: int) -> None:
         print(console.colorize("[已中断] 该轮已从上下文回退，记录仅存档（/tree 可找回）", console.RED))
 
 
-def print_transcript(session: Session, full: bool = False, last: int = 0) -> None:
+def print_transcript(session: Session, last: int = 0) -> None:
     """把当前分支上的历史消息按正常对话的样式回放，用于继续/切换会话时看清上下文。
 
-    full=True 打印完整正文；last>0 只回放最近 last 条（正文仍按默认长度截断）。
+    正文与思考都按存档原文全量打印（思考受 config.SHOW_REASONING 控制）；
+    last>0 只回放最近 last 条。
     """
     rows = [
         entry for entry in session.path_entries()
@@ -73,10 +67,9 @@ def print_transcript(session: Session, full: bool = False, last: int = 0) -> Non
     print(console.colorize(f"{title} · 上下文 {context_count} 条 / {context_chars} 字", console.CYAN))
     print(console.colorize("─" * 60, console.DIM))
 
-    limit = 0 if full else config.TRANSCRIPT_LIMIT
     for entry in rows:
         if entry.get("type") == "error":
-            body = clip_block(str(entry.get("message") or ""), limit)
+            body = str(entry.get("message") or "")
             print(console.colorize("[错误] ", console.RED) + console.colorize(body, console.RED))
             print()
             continue
@@ -84,10 +77,10 @@ def print_transcript(session: Session, full: bool = False, last: int = 0) -> Non
         message = entry.get("message") or {}
         if message.get("role") == "user":
             content = (message.get("content") or "").rstrip("\n")
-            print(console.colorize("你 > ", console.GREEN) + clip_block(content, limit))
+            print(console.colorize("你 > ", console.GREEN) + content)
             continue
 
-        _print_replayed_turn(message, limit)
+        _print_replayed_turn(message)
         print()
 
 

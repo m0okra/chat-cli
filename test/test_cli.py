@@ -417,13 +417,22 @@ class HistoryReplayTests(ChatTestBase):
         code, out = self.run_cli(["/exit"], argv=["--continue"])
         self.assertEqual(code, 0)
         self.assertIn("历史记录（当前分支）", out)
-        # 回放格式与正常对话一致：[思考] 只留占位，[回答] 打正文，后跟统计行
+        # 回放格式与正常对话一致：[思考] 全量思考，[回答] 全量正文，后跟统计行
         self.assertIn("你 > 第一句", out)
-        self.assertIn("[思考] （思考 4 字，已省略）", out)
+        self.assertIn("[思考] 思考内容", out)
         self.assertIn("[回答] 回答内容", out)
+        self.assertIn("思考 4 字", out)
         self.assertIn("tokens 10+5=15", out)
-        self.assertNotIn("思考内容", out)
+        self.assertNotIn("已省略", out)
         self.assertNotIn("[1]", out)
+
+    def test_replay_hides_reasoning_when_disabled(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        with mock.patch.object(config, "SHOW_REASONING", False):
+            _, out = self.run_cli(["/exit"], argv=["--continue"])
+        self.assertNotIn("[思考]", out)
+        self.assertNotIn("思考内容", out)
+        self.assertIn("思考 4 字", out)  # 统计行仍透出存在思考
 
     def test_resume_command_prints_transcript(self) -> None:
         self.run_cli(["第一句", "/exit"])
@@ -432,7 +441,7 @@ class HistoryReplayTests(ChatTestBase):
         self.assertIn("历史记录（当前分支）", out)
         self.assertIn("第一句", out)
 
-    def test_history_truncates_and_full_shows_all(self) -> None:
+    def test_history_prints_full_body(self) -> None:
         long_answer = "答" * 1000
 
         def long_stream(messages):
@@ -443,11 +452,13 @@ class HistoryReplayTests(ChatTestBase):
         self.run_cli(["问题", "/exit"])
 
         _, out = self.run_cli(["/history", "/exit"], argv=["--continue"])
-        self.assertIn("已截断", out)
-        self.assertNotIn(long_answer[: config.TRANSCRIPT_LIMIT + 1], out)
-
-        _, out = self.run_cli(["/history full", "/exit"], argv=["--continue"])
         self.assertIn(long_answer, out)
+        self.assertNotIn("已截断", out)
+
+    def test_history_full_is_no_longer_a_keyword(self) -> None:
+        self.run_cli(["问题", "/exit"])
+        _, out = self.run_cli(["/history full", "/exit"], argv=["--continue"])
+        self.assertIn("[用法] /history [N]", out)
 
     def test_history_last_n(self) -> None:
         self.run_cli(["甲", "乙", "/exit"])
@@ -464,6 +475,7 @@ class HistoryReplayTests(ChatTestBase):
 
     def test_transcript_marks_interrupted_backtracked_turn(self) -> None:
         def interrupted_stream(messages):
+            yield "reasoning", "半截思考"
             yield "content", "半截"
             raise KeyboardInterrupt
 
@@ -475,6 +487,8 @@ class HistoryReplayTests(ChatTestBase):
         with redirect_stdout(io.StringIO()) as buf:
             transcript.print_transcript(session)
         self.assertIn("已中断", buf.getvalue())
+        self.assertIn("[思考] 半截思考", buf.getvalue())
+        self.assertIn("[回答] 半截", buf.getvalue())
 
 
 class EntryPointTests(unittest.TestCase):
