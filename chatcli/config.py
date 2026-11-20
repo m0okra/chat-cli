@@ -13,10 +13,10 @@ import os
 from pathlib import Path
 
 # ---------------------------------------------------------------- 服务端
-BASE_URL = "http://127.0.0.1:8080/v1"
-# 优先级：环境变量 CHAT_API_KEY > 下面这个内联默认值
+# 三项都可用环境变量覆盖内联默认值（优先级：环境变量 > 内联默认值；空字符串等同未设置）
+BASE_URL = os.environ.get("CHAT_BASE_URL") or "http://127.0.0.1:8080/v1"
 API_KEY = os.environ.get("CHAT_API_KEY") or ""
-MODEL = "deepseek-flash"
+MODEL = os.environ.get("CHAT_MODEL") or "deepseek-flash"
 
 REQUEST_TIMEOUT = (15, 300)  # (连接, 读取) 秒
 

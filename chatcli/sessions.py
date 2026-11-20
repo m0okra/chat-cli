@@ -5,6 +5,9 @@
     第 1 行   {"type": "session", ...}   会话头，含系统提示词存档
     之后      每行一条 entry，type ∈ {message, error, leaf}
 
+会话头只记录与本会话绑定、且无法从运行环境重建的东西（id/时间/提示词存档）。
+模型名不存：它由硬编码 + 环境变量决定，属于进程级配置，不从会话恢复。
+
 `config.SESSIONS_DIR` / `config.SESSION_VERSION` 一律按属性访问，别拷贝成局部名。
 """
 
@@ -84,7 +87,6 @@ class Session:
             "version": config.SESSION_VERSION,
             "id": uuid.uuid4().hex[:8],
             "timestamp": now_iso(),
-            "model": config.MODEL,
             "system_prompt": system_prompt,
             "system_prompt_sha256": sha256(system_prompt),
             "system_prompt_chars": len(system_prompt),

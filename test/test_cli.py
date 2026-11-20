@@ -122,6 +122,8 @@ class SessionPersistenceTests(ChatTestBase):
         header = objects[0]
         self.assertEqual(header["type"], "session")
         self.assertEqual(header["version"], 1)
+        # 模型由硬编码/环境变量决定，不进会话文件
+        self.assertNotIn("model", header)
         self.assertEqual(header["system_prompt"], "TEST SYSTEM PROMPT")
         self.assertEqual(
             header["system_prompt_sha256"],

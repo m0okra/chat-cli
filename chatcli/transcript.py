@@ -156,7 +156,6 @@ def print_session_info(session: Session) -> None:
     if prompt_tokens or completion_tokens or total_tokens:
         print(f"  tokens  {prompt_tokens}+{completion_tokens}={total_tokens}")
     print(f"  提示词  存档 {len(session.system_prompt)} 字 · {prompt_status(session)}")
-    print(f"  模型    {session.header.get('model')}（当前 {config.MODEL}）")
 
     snapshot = last_sampling(session)
     if snapshot:
