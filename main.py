@@ -32,7 +32,6 @@ from chatcli.turn import do_turn
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="chat.py",
         description="deepseek-flash 流式对话 CLI（带会话树、会话保存/继续）",
     )
     group = parser.add_mutually_exclusive_group()
