@@ -26,6 +26,8 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 # 默认提示词文件；`-p/--prompt-file` 会经 set_system_prompt_file() 覆盖本进程的值
 SYSTEM_PROMPT_FILE = ROOT_DIR / "prompt.md"
 SESSIONS_DIR = ROOT_DIR / "sessions"
+# /export 的落点：与 sessions/ 并列，整目录已纳入 .gitignore
+EXPORTS_DIR = ROOT_DIR / "exports"
 SESSION_VERSION = 1
 
 # ---------------------------------------------------------------- 生成

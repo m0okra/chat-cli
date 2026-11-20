@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from . import config, console, sampling
+from .export import write_branch_markdown
 from .sessions import Session, SessionError, pick_session
 from .transcript import announce_resumed, print_session_info, print_transcript
 from .tree import handle_tree
@@ -19,6 +20,7 @@ HELP_TEXT = """\
 /exit            退出
 /tree [u|编号]   显示会话树并切换分支（u = 只看 user 消息）
 /history [N]     回放当前分支的历史消息（正文与思考全量，N = 只看最近 N 条）
+/export          把当前分支的对话导出成 md（正文，不含思考）
 /new             新开一个会话（当前会话保留，可 /resume 找回）
 /clone           把当前分支复制成新会话（原会话保留）
 /resume          列出已保存会话并切换
@@ -114,6 +116,18 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
             print_transcript(state.session, last=int(arg))
         else:
             print(console.colorize(f"[用法] /history [N]（正文与思考总是全量）　收到 {arg!r}", console.CYAN))
+        return state
+
+    if cmd == "/export":
+        if arg:
+            print(console.colorize(f"[用法] /export 不接受参数　收到 {arg!r}", console.CYAN))
+            return state
+        try:
+            path, count = write_branch_markdown(state.session)
+        except SessionError as exc:
+            print(console.colorize(f"[无法导出] {exc}", console.RED))
+            return state
+        print(console.colorize(f"[已导出] {count} 条消息 · {path}", console.CYAN))
         return state
 
     if cmd == "/session":

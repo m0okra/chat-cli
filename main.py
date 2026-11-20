@@ -8,9 +8,10 @@
 - 启动：默认新开；--continue 继续最近一次；--resume 列表选择；--session 前缀打开；
   -p 换提示词文件（只在真的新建会话时生效，恢复已有会话时提示并忽略）
 - 会话内：/tree 查看树并切换分支；选中 user 消息可原样重发或改写后分叉；/history 回放当前分支历史
+- /export 把当前分支的对话（正文，不含思考）导出成 exports/<会话文件主干>.md
 - 采样参数（temperature/top_p/top_k/min_p/presence_penalty/repeat_penalty）默认取
   Qwen3.5-9B 官方推荐值，可用 /params 查看、/set 现场调、/preset 换预设、/reset 还原
-- 命令：/exit /tree /history /new /clone /resume /session /system /params /set /preset /reset /think /help
+- 命令：/exit /tree /history /export /new /clone /resume /session /system /params /set /preset /reset /think /help
 - 退出（/exit、Ctrl+C、EOF）时提示 `-s <id>`，方便下次继续本会话（未落盘则不打）
 """
 

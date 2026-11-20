@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import main as entry  # noqa: E402  仓库根的入口模块
-from chatcli import api, config, sampling, sessions, transcript, tree  # noqa: E402
+from chatcli import api, config, export, sampling, sessions, transcript, tree  # noqa: E402
 from chatcli.commands import HELP_TEXT  # noqa: E402
 
 
@@ -49,6 +49,7 @@ class ChatTestBase(unittest.TestCase):
         self._saved = {
             "SYSTEM_PROMPT_FILE": config.SYSTEM_PROMPT_FILE,
             "SESSIONS_DIR": config.SESSIONS_DIR,
+            "EXPORTS_DIR": config.EXPORTS_DIR,
             "stream_chat": api.stream_chat,
             "preset": sampling.current_preset(),
             "overrides": sampling.overrides(),
@@ -56,6 +57,7 @@ class ChatTestBase(unittest.TestCase):
         }
         config.SYSTEM_PROMPT_FILE = self.prompt_file
         config.SESSIONS_DIR = self.sessions_dir
+        config.EXPORTS_DIR = base / "exports"
         sampling.set_preset("think")
         sampling.clear_overrides()
         sampling.set_thinking(True)
@@ -66,6 +68,7 @@ class ChatTestBase(unittest.TestCase):
     def tearDown(self) -> None:
         config.SYSTEM_PROMPT_FILE = self._saved["SYSTEM_PROMPT_FILE"]
         config.SESSIONS_DIR = self._saved["SESSIONS_DIR"]
+        config.EXPORTS_DIR = self._saved["EXPORTS_DIR"]
         api.stream_chat = self._saved["stream_chat"]
         sampling.set_preset(self._saved["preset"])
         sampling.clear_overrides()
@@ -666,6 +669,129 @@ class CloneCommandTests(ChatTestBase):
         self.assertEqual(code, 0)
         self.assertEqual(self.session_files(), [source])
         self.assertIn("不接受参数", out)
+
+
+class ExportCommandTests(ChatTestBase):
+    """`/export`：把当前分支的 user/assistant 正文导出成 exports/<会话主干>.md。"""
+
+    def export_files(self) -> list[Path]:
+        return sorted(config.EXPORTS_DIR.glob("*.md"))
+
+    def only_export(self) -> Path:
+        files = self.export_files()
+        self.assertEqual(len(files), 1, files)
+        return files[0]
+
+    def test_exports_branch_as_markdown_without_reasoning(self) -> None:
+        code, out = self.run_cli(["你好", "/export", "/exit"])
+        self.assertEqual(code, 0)
+        target = self.only_export()
+        self.assertEqual(target.name, self.only_session().stem + ".md")
+        text = target.read_text(encoding="utf-8")
+        self.assertEqual(text, "[user] 你好\n\n[assistant] 回答内容\n")
+        self.assertNotIn("思考内容", text)
+        self.assertNotIn("timings", text)
+        self.assertIn("[已导出] 2 条消息", out)
+        self.assertIn(str(target), out)
+
+    def test_exports_only_the_active_branch(self) -> None:
+        self.run_cli(
+            ["第一句", "/tree", "2", "第二句", "/tree", "2", "第三句", "/export", "/exit"]
+        )
+        text = self.only_export().read_text(encoding="utf-8")
+        self.assertEqual(
+            text,
+            "[user] 第一句\n\n[assistant] 回答内容\n\n"
+            "[user] 第三句\n\n[assistant] 回答内容\n",
+        )
+        self.assertNotIn("第二句", text)
+
+    def test_empty_branch_writes_nothing(self) -> None:
+        code, out = self.run_cli(["第一句", "/tree", "0", "/export", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertIn("[无法导出] 当前分支没有消息", out)
+        self.assertEqual(self.export_files(), [])
+        self.assertFalse(config.EXPORTS_DIR.exists())
+
+    def test_overwrites_existing_export(self) -> None:
+        self.run_cli(["问题", "/export", "/exit"])
+        target = self.only_export()
+        target.write_text("脏内容", encoding="utf-8")
+
+        code, _ = self.run_cli(["/export", "/exit"], argv=["--continue"])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(self.only_export(), target)
+        self.assertEqual(
+            target.read_text(encoding="utf-8"),
+            "[user] 问题\n\n[assistant] 回答内容\n",
+        )
+
+    def test_rejects_arguments(self) -> None:
+        code, out = self.run_cli(["/export foo.md", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertIn("[用法] /export 不接受参数", out)
+        self.assertEqual(self.export_files(), [])
+
+    def test_keeps_multiline_body_and_trims_trailing_blank_lines(self) -> None:
+        def fenced_stream(messages):
+            yield "content", "答\n\n```py\nx = 1\n```\n\n"
+            yield "finish", "stop"
+
+        api.stream_chat = fenced_stream
+        self.run_cli(["问题", "/export", "/exit"])
+
+        target = self.only_export()
+        self.assertEqual(
+            target.read_text(encoding="utf-8"),
+            "[user] 问题\n\n[assistant] 答\n\n```py\nx = 1\n```\n",
+        )
+        # Windows 上 write_text 默认会把 \n 翻成 \r\n；导出必须显式 newline="\n"
+        self.assertNotIn(b"\r", target.read_bytes())
+
+    def test_falls_back_to_header_timestamp_for_unsaved_session(self) -> None:
+        header = sessions.Session.create("提示词").header
+        entries = [
+            {
+                "type": "message",
+                "id": "1",
+                "timestamp": header["timestamp"],
+                "parentId": None,
+                "message": {"role": "user", "content": "第一行\n第二行\n"},
+            },
+            {
+                "type": "message",
+                "id": "2",
+                "timestamp": header["timestamp"],
+                "parentId": "1",
+                "message": {"role": "assistant", "content": "回答\n"},
+            },
+        ]
+        session = sessions.Session(header, entries)
+        session.leaf = "2"
+
+        path, count = export.write_branch_markdown(session)
+
+        self.assertEqual(count, 2)
+        self.assertEqual(
+            export.render_branch_markdown(session), path.read_text(encoding="utf-8")
+        )
+        created = sessions.parse_dt(header["timestamp"])
+        self.assertEqual(path.name, f"{created:%Y%m%d-%H%M%S}_{header['id']}.md")
+        self.assertEqual(
+            path.read_text(encoding="utf-8"),
+            "[user] 第一行\n第二行\n\n[assistant] 回答\n",
+        )
+
+    def test_leaves_session_file_untouched(self) -> None:
+        self.run_cli(["问题", "/exit"])
+        source = self.only_session()
+        before = source.read_bytes()
+
+        self.run_cli(["/export", "/exit"], argv=["--continue"])
+
+        self.assertEqual(source.read_bytes(), before)
+        self.assertEqual(self.session_files(), [source])
 
 
 class PromptFileTests(ChatTestBase):
