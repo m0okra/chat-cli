@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -491,12 +492,153 @@ class HistoryReplayTests(ChatTestBase):
         self.assertIn("[回答] 半截", buf.getvalue())
 
 
+class PromptFileTests(ChatTestBase):
+    """-p/--prompt-file：进程级换提示词文件，恢复已有会话时提示并忽略。"""
+
+    def custom_prompt(self, text: str = "CUSTOM PROMPT", name: str = "custom.md") -> Path:
+        path = self.prompt_file.parent / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_new_session_uses_custom_prompt(self) -> None:
+        custom = self.custom_prompt()
+        code, _ = self.run_cli(["你好", "/exit"], argv=["-p", str(custom)])
+        self.assertEqual(code, 0)
+
+        header = self.objects()[0]
+        self.assertEqual(header["system_prompt"], "CUSTOM PROMPT")
+        self.assertEqual(
+            header["system_prompt_sha256"],
+            hashlib.sha256(b"CUSTOM PROMPT").hexdigest(),
+        )
+        self.assertEqual(
+            self.requests[0][0],
+            {"role": "system", "content": "CUSTOM PROMPT"},
+        )
+
+    def test_relative_path_resolves_against_cwd(self) -> None:
+        custom = self.custom_prompt("REL PROMPT", "relative.md")
+        old_cwd = os.getcwd()
+        os.chdir(custom.parent)
+        self.addCleanup(os.chdir, old_cwd)
+
+        self.run_cli(["问题", "/exit"], argv=["-p", "relative.md"])
+
+        self.assertEqual(config.SYSTEM_PROMPT_FILE, custom.resolve())
+        self.assertEqual(self.objects()[0]["system_prompt"], "REL PROMPT")
+
+    def test_ignored_when_continuing(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        custom = self.custom_prompt()
+        self.requests.clear()
+
+        code, out = self.run_cli(
+            ["第二句", "/exit"], argv=["--continue", "-p", str(custom)]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("已忽略", out)
+        self.assertEqual(self.requests[0][0]["content"], "TEST SYSTEM PROMPT")
+        self.assertEqual(config.SYSTEM_PROMPT_FILE, self.prompt_file)
+
+    def test_missing_file_not_validated_when_ignored(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        missing = self.prompt_file.parent / "not-there.md"
+        code, out = self.run_cli(["/exit"], argv=["--continue", "-p", str(missing)])
+        self.assertEqual(code, 0)
+        self.assertIn("已忽略", out)
+
+    def test_ignored_when_opening_by_prefix(self) -> None:
+        self.run_cli(["问题", "/exit"])
+        session_id = read_jsonl(self.only_session())[0]["id"]
+        custom = self.custom_prompt()
+
+        code, out = self.run_cli(
+            ["/exit"], argv=["--session", session_id[:4], "-p", str(custom)]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("已忽略", out)
+        self.assertEqual(config.SYSTEM_PROMPT_FILE, self.prompt_file)
+
+    def test_ignored_when_resuming_from_list(self) -> None:
+        self.run_cli(["问题", "/exit"])
+        custom = self.custom_prompt()
+
+        code, out = self.run_cli(["1", "/exit"], argv=["--resume", "-p", str(custom)])
+        self.assertEqual(code, 0)
+        self.assertIn("已忽略", out)
+
+    def test_continue_without_sessions_still_applies(self) -> None:
+        custom = self.custom_prompt()
+        code, out = self.run_cli(
+            ["问题", "/exit"], argv=["--continue", "-p", str(custom)]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("已新开一个", out)
+        self.assertNotIn("已忽略", out)
+        self.assertEqual(self.objects()[0]["system_prompt"], "CUSTOM PROMPT")
+
+    def test_new_command_keeps_custom_prompt(self) -> None:
+        custom = self.custom_prompt()
+        self.run_cli(["甲", "/new", "乙", "/exit"], argv=["-p", str(custom)])
+
+        headers = [read_jsonl(path)[0] for path in self.session_files()]
+        self.assertEqual(len(headers), 2)
+        for header in headers:
+            self.assertEqual(header["system_prompt"], "CUSTOM PROMPT")
+
+    def test_missing_or_empty_file_fails_before_writing(self) -> None:
+        missing = self.prompt_file.parent / "not-there.md"
+        with self.assertRaises(SystemExit):
+            self.run_cli(["问题", "/exit"], argv=["-p", str(missing)])
+        self.assertEqual(self.session_files(), [])
+
+        empty = self.custom_prompt("   \n", "empty.md")
+        with self.assertRaises(SystemExit):
+            self.run_cli(["问题", "/exit"], argv=["-p", str(empty)])
+        self.assertEqual(self.session_files(), [])
+
+    def test_missing_file_exits_nonzero_in_real_cli(self) -> None:
+        """真进程：报错文本由解释器在顶层打到 stderr，退出码 1。"""
+        missing = self.prompt_file.parent / "not-there.md"
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "main.py"), "-p", str(missing)],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("找不到系统提示词文件", result.stderr)
+
+    def test_directory_is_not_a_prompt_file(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.run_cli(["问题", "/exit"], argv=["-p", str(self.prompt_file.parent)])
+        self.assertEqual(self.session_files(), [])
+
+    def test_status_line_names_current_file(self) -> None:
+        custom = self.custom_prompt()
+        self.run_cli(["问题", "/exit"], argv=["-p", str(custom)])
+
+        _, out = self.run_cli(
+            ["/session", "/exit"], argv=["--continue", "-p", str(custom)]
+        )
+        self.assertIn("与当前 custom.md 一致", out)
+
+        # 模拟另一个进程：-p 的配置覆盖不跨进程，这里手动还原
+        config.SYSTEM_PROMPT_FILE = self.prompt_file
+        _, out = self.run_cli(["/session", "/exit"], argv=["--continue"])
+        self.assertIn("与当前 prompt.md 不一致", out)
+
+
 class EntryPointTests(unittest.TestCase):
     def test_help_exits_zero(self) -> None:
         with redirect_stdout(io.StringIO()) as buf, self.assertRaises(SystemExit) as ctx:
             entry.main(["--help"])
         self.assertEqual(ctx.exception.code, 0)
         self.assertIn("--continue", buf.getvalue())
+        self.assertIn("--prompt-file", buf.getvalue())
 
     def test_help_text_lists_every_command(self) -> None:
         for cmd in [

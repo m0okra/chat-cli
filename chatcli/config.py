@@ -4,6 +4,7 @@
 路径常量必须由使用方用 `config.SYSTEM_PROMPT_FILE` / `config.SESSIONS_DIR` 这种
 属性访问读取，不要 `from .config import SESSIONS_DIR`——名字一旦被拷贝成局部引用，
 之后再改 config 上的值（测试就是这么干的）代码读到的仍是旧值。
+改提示词文件走 `set_system_prompt_file()`，别在别处直接赋值，否则漏改的地方会读旧值。
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ REQUEST_TIMEOUT = (15, 300)  # (连接, 读取) 秒
 # ---------------------------------------------------------------- 路径
 # 仓库根目录（chatcli/ 的上一层），prompt.md 与 sessions/ 都在那里
 ROOT_DIR = Path(__file__).resolve().parent.parent
+# 默认提示词文件；`-p/--prompt-file` 会经 set_system_prompt_file() 覆盖本进程的值
 SYSTEM_PROMPT_FILE = ROOT_DIR / "prompt.md"
 SESSIONS_DIR = ROOT_DIR / "sessions"
 SESSION_VERSION = 1
@@ -30,6 +32,17 @@ SESSION_VERSION = 1
 MAX_TOKENS = 8192
 THINKING_EFFORT = None      # 该模型支持 "low" / "high" / "max"，None = 不干预
 SHOW_REASONING = True       # 是否打印思考过程（含 /resume 与 /history 的回放）
+
+
+def set_system_prompt_file(path: str | Path) -> Path:
+    """换掉本进程使用的系统提示词文件（-p/--prompt-file）。
+
+    只改常量、不读文件：读取与校验仍归 load_system_prompt()，这样 /new 与
+    prompt_status() 都会自动跟着新路径走。路径按当前工作目录解析并展开 `~`。
+    """
+    global SYSTEM_PROMPT_FILE
+    SYSTEM_PROMPT_FILE = Path(path).expanduser().resolve()
+    return SYSTEM_PROMPT_FILE
 
 
 def load_system_prompt() -> str:

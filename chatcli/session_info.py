@@ -12,15 +12,16 @@ from .sessions import Session, sha256
 
 def prompt_status(session: Session) -> str:
     prompt_file = config.SYSTEM_PROMPT_FILE
+    name = prompt_file.name  # -p 可能换成别的文件，文案跟着当前文件走
     try:
         if not prompt_file.is_file():
-            return "prompt.md 不存在（使用存档版本）"
+            return f"{name} 不存在（使用存档版本）"
         current = prompt_file.read_text(encoding="utf-8").strip()
     except OSError:
-        return "prompt.md 读取失败（使用存档版本）"
+        return f"{name} 读取失败（使用存档版本）"
     if sha256(current) == session.header.get("system_prompt_sha256"):
-        return "与当前 prompt.md 一致"
-    return "与当前 prompt.md 不一致（本会话仍使用存档版本）"
+        return f"与当前 {name} 一致"
+    return f"与当前 {name} 不一致（本会话仍使用存档版本）"
 
 
 def restore_sampling(session: Session) -> dict | None:
