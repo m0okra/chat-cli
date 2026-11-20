@@ -632,6 +632,66 @@ class PromptFileTests(ChatTestBase):
         self.assertIn("与当前 prompt.md 不一致", out)
 
 
+class ResumeHintTests(ChatTestBase):
+    """退出（/exit、Ctrl+C、EOF）时提示 `-s <id>`；未落盘则静默。"""
+
+    def run_cli_with_interrupt(self, first: str | None) -> tuple[int, str]:
+        """给一条输入后让下一次 input() 抛 KeyboardInterrupt（模拟 REPL 处 Ctrl+C）。"""
+        calls = {"n": 0}
+        output = io.StringIO()
+
+        def fake_input(prompt: str = "") -> str:
+            print(prompt, end="")
+            calls["n"] += 1
+            if first is not None and calls["n"] == 1:
+                return first
+            raise KeyboardInterrupt
+
+        with mock.patch("builtins.input", fake_input), redirect_stdout(output):
+            code = entry.main([])
+        return code, output.getvalue()
+
+    def test_exit_prints_hint_once(self) -> None:
+        code, out = self.run_cli(["你好", "/exit"])
+        self.assertEqual(code, 0)
+        session_id = self.objects()[0]["id"]
+        self.assertIn(f"[继续本会话] 在启动参数后加上 -s {session_id}", out)
+        self.assertEqual(out.count("继续本会话"), 1)
+
+    def test_ctrl_c_prints_hint(self) -> None:
+        code, out = self.run_cli_with_interrupt("你好")
+        self.assertEqual(code, 0)
+        session_id = self.objects()[0]["id"]
+        self.assertIn(f"-s {session_id}", out)
+
+    def test_eof_prints_hint(self) -> None:
+        code, out = self.run_cli(["你好"])  # 输入耗尽 → EOFError
+        self.assertEqual(code, 0)
+        session_id = self.objects()[0]["id"]
+        self.assertIn(f"-s {session_id}", out)
+
+    def test_unsaved_session_is_silent_on_exit(self) -> None:
+        code, out = self.run_cli(["/session", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("继续本会话", out)
+
+    def test_unsaved_session_is_silent_on_ctrl_c(self) -> None:
+        code, out = self.run_cli_with_interrupt(None)
+        self.assertEqual(code, 0)
+        self.assertNotIn("继续本会话", out)
+        self.assertEqual(self.session_files(), [])
+
+    def test_continued_session_hint_matches_archive(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        session_id = self.objects()[0]["id"]
+        self.requests.clear()
+
+        code, out = self.run_cli(["/exit"], argv=["--continue"])
+        self.assertEqual(code, 0)
+        self.assertIn(f"[继续本会话] 在启动参数后加上 -s {session_id}", out)
+        self.assertEqual(out.count("继续本会话"), 1)
+
+
 class EntryPointTests(unittest.TestCase):
     def test_help_exits_zero(self) -> None:
         with redirect_stdout(io.StringIO()) as buf, self.assertRaises(SystemExit) as ctx:

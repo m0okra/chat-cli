@@ -11,6 +11,7 @@
 - 采样参数（temperature/top_p/top_k/min_p/presence_penalty/repeat_penalty）默认取
   Qwen3.5-9B 官方推荐值，可用 /params 查看、/set 现场调、/preset 换预设、/reset 还原
 - 命令：/exit /tree /history /new /resume /session /system /params /set /preset /reset /think /help
+- 退出（/exit、Ctrl+C、EOF）时提示 `-s <id>`，方便下次继续本会话（未落盘则不打）
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ from chatcli.sessions import (
     load_session,
     pick_session,
 )
-from chatcli.transcript import announce_resumed, print_session_brief
+from chatcli.transcript import announce_resumed, print_resume_hint, print_session_brief
 from chatcli.turn import do_turn
 
 
@@ -135,10 +136,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(console.colorize("\n[已取消重发]", console.CYAN))
                 continue
             print()
-            return 0
+            break
         except EOFError:
             print()
-            return 0
+            break
 
         if state.pending is not None:
             if user_input == "/cancel":
@@ -171,6 +172,7 @@ def main(argv: list[str] | None = None) -> int:
         arg = parts[1].strip() if len(parts) > 1 else ""
         state = dispatch(state, cmd, arg)
 
+    print_resume_hint(state.session)
     return 0
 
 

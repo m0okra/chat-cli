@@ -125,6 +125,21 @@ def announce_resumed(session: Session) -> None:
     print_transcript(session)
 
 
+def print_resume_hint(session: Session) -> None:
+    """退出时提示如何恢复当前会话。
+
+    只给参数、不给解释器/脚本路径（那取决于用户怎么启动）；会话还没落盘时
+    `-s` 必然找不到，所以静默。
+    """
+    if session.path is None:
+        return
+    print(
+        console.colorize("[继续本会话] ", console.CYAN)
+        + console.colorize("在启动参数后加上", console.DIM)
+        + console.colorize(f" -s {session.id}", console.CYAN)
+    )
+
+
 def print_session_info(session: Session) -> None:
     context_count, context_chars = context_info(session)
     total_messages = sum(1 for e in session.entries if e.get("type") == "message")
