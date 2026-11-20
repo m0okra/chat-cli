@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
 
 from . import console
 from .session_info import context_info, count_branches
@@ -98,13 +99,86 @@ def _format_node(session: Session, entry: dict, active: set[str]) -> str:
     return console.colorize(line, color)
 
 
-def _walk_tree(entry, prefix, is_last, is_root, children, session, active, out):
-    connector = "" if is_root else ("└─ " if is_last else "├─ ")
-    out.append(prefix + connector + _format_node(session, entry, active))
-    kids = children.get(entry["id"], [])
-    next_prefix = prefix if is_root else prefix + ("   " if is_last else "│  ")
-    for index, kid in enumerate(kids):
-        _walk_tree(kid, next_prefix, index == len(kids) - 1, False, children, session, active, out)
+# ---------------------------------------------------------------- 排布
+#
+# 缩进只表示分叉：单链原地不动，只有「父节点有多个孩子」才多占一格并画
+# ├─ / └─；更上层分叉留下的竖线（gutter）决定下面每一行画不画 │。骨架取自
+# pi 的 TreeList，省掉了它「分叉节点的独生子再缩一层」的额外规则。
+# 用显式栈而不是递归：长链不再受递归深度限制。
+
+
+@dataclass
+class _Frame:
+    """树里的一行：画哪个节点，以及它的缩进与连接符。"""
+
+    entry: dict
+    indent: int               # 占几格 3 列宽的前缀
+    connector: bool           # 自己画不画 ├─ / └─（父节点有多个孩子时才画）
+    is_last: bool             # 在兄弟里是不是最后一个（决定 └─ 还是 ├─）
+    gutters: dict[int, bool]  # 更上层分叉留下的竖线：层号 -> 是否继续
+
+
+def _layout(roots: list[dict], children: dict[str, list[dict]]) -> list[_Frame]:
+    multiple_roots = len(roots) > 1
+    root_indent = 1 if multiple_roots else 0
+    stack: list[_Frame] = [
+        _Frame(root, root_indent, multiple_roots, index == len(roots) - 1, {})
+        for index, root in enumerate(roots)
+    ][::-1]
+    rows: list[_Frame] = []
+    while stack:
+        frame = stack.pop()
+        rows.append(frame)
+        kids = children.get(frame.entry["id"], [])
+        branched = len(kids) > 1
+        child_indent = frame.indent + 1 if branched else frame.indent
+        child_gutters = frame.gutters
+        if frame.connector:
+            child_gutters = {**frame.gutters, frame.indent - 1: not frame.is_last}
+        for index in range(len(kids) - 1, -1, -1):
+            stack.append(
+                _Frame(kids[index], child_indent, branched, index == len(kids) - 1, child_gutters)
+            )
+    return rows
+
+
+def _prefix(frame: _Frame) -> str:
+    """把 indent/connector/gutters 展开成每格 3 列的前缀。"""
+    cells: list[str] = []
+    connector_cell = frame.indent - 1 if frame.connector else -1
+    for level in range(frame.indent):
+        if level in frame.gutters:
+            cells.append("│" if frame.gutters[level] else " ")
+            cells.append("  ")
+        elif level == connector_cell:
+            cells.append("└" if frame.is_last else "├")
+            cells.append("─ ")
+        else:
+            cells.append("   ")
+    return "".join(cells)
+
+
+def tree_lines(session: Session, user_only: bool = False) -> list[str]:
+    """把会话树渲染成文本行（含空起点那一行，不含标题）。
+
+    空起点是真实可选的起点（/tree 0），所以单独画一行；它下面挂着所有根消息，
+    有多个根时这些根才画 ├─ / └─。
+    """
+    _, children, roots = build_tree(session, user_only=user_only)
+    active = session.active_ids()
+
+    mark = "●" if session.leaf is None else "○"
+    line = f"{mark} [0] {console.pad_display('空起点', 10)}── 仅系统提示词 ──"
+    if session.leaf is None:
+        line += "  ← 当前"
+    lines = [console.colorize(line, console.CYAN if session.leaf is None else console.DIM)]
+
+    for frame in _layout(roots, children):
+        prefix = _prefix(frame)
+        if prefix:
+            prefix = console.colorize(prefix, console.DIM)
+        lines.append(prefix + _format_node(session, frame.entry, active))
+    return lines
 
 
 def print_tree(session: Session, user_only: bool = False) -> None:
@@ -118,21 +192,7 @@ def print_tree(session: Session, user_only: bool = False) -> None:
             console.CYAN,
         )
     )
-
-    mark = "●" if session.leaf is None else "○"
-    line = f"{mark} [0] {console.pad_display('空起点', 10)}── 仅系统提示词 ──"
-    if session.leaf is None:
-        line += "  ← 当前"
-    print(console.colorize(line, console.CYAN if session.leaf is None else console.DIM))
-
-    _, children, roots = build_tree(session, user_only=user_only)
-    active = session.active_ids()
-    lines: list[str] = []
-    for index, root in enumerate(roots):
-        if index:
-            lines.append("")
-        _walk_tree(root, "", True, True, children, session, active, lines)
-    for line in lines:
+    for line in tree_lines(session, user_only=user_only):
         print(line)
 
 

@@ -414,6 +414,58 @@ class TreeNavigationTests(ChatTestBase):
         self.assertIn("重发", out)
 
 
+class TreeRenderingTests(ChatTestBase):
+    """树形渲染：缩进只表示分叉，单链原地不偏移。"""
+
+    def lines(self, user_only: bool = False) -> list[str]:
+        session = sessions.load_session(self.only_session())
+        return tree.tree_lines(session, user_only=user_only)
+
+    def test_empty_start_only(self) -> None:
+        lines = tree.tree_lines(sessions.Session.create("TEST SYSTEM PROMPT"))
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("● [0] 空起点"))
+        self.assertTrue(lines[0].endswith("← 当前"))
+
+    def test_chain_stays_flush_left(self) -> None:
+        self.run_cli(["第一句", "追问", "/exit"])
+        lines = self.lines()
+        self.assertTrue(lines[0].startswith("○ [0] 空起点"))
+        body = lines[1:]
+        # 单链上的节点全在活动分支上，所以都是 ●，但都不带缩进
+        self.assertEqual([line[:1] for line in body], ["●", "●", "●", "●"])
+        for line in body:
+            for glyph in ("├", "└", "│"):
+                self.assertNotIn(glyph, line)
+
+    def test_branch_draws_connectors_and_gutter(self) -> None:
+        self.run_cli(["第一句", "/tree", "2", "第二句", "/tree", "2", "第三句", "/exit"])
+        lines = self.lines()
+        self.assertEqual(lines[2][:5], "● [2]")
+        self.assertTrue(lines[3].startswith("├─ ○ [3]"))
+        self.assertTrue(lines[4].startswith("│  ○ [4]"))  # 未结束分支的后代带竖线
+        self.assertTrue(lines[5].startswith("└─ ● [6]"))
+        self.assertTrue(lines[6].startswith("   ● [7]"))
+        self.assertTrue(lines[6].endswith("← 当前"))
+
+    def test_multiple_roots_are_siblings_of_the_empty_start(self) -> None:
+        self.run_cli(["第一句", "/tree", "0", "另一个根", "/exit"])
+        lines = self.lines()
+        self.assertTrue(lines[1].startswith("├─ ○ [1]"))
+        self.assertTrue(lines[2].startswith("│  ○ [2]"))
+        self.assertTrue(lines[3].startswith("└─ ● [4]"))
+        self.assertTrue(lines[4].startswith("   ● [5]"))
+        self.assertEqual(len(lines), 5)  # 多根之间不再插空行
+
+    def test_user_only_tree_folds_but_keeps_layout(self) -> None:
+        self.run_cli(["第一句", "/tree", "2", "第二句", "/tree", "2", "第三句", "/exit"])
+        lines = self.lines(user_only=True)
+        self.assertTrue(lines[1].startswith("● [1]"))
+        self.assertTrue(lines[2].startswith("├─ ○ [3]"))
+        self.assertTrue(lines[3].startswith("└─ ● [6]"))
+        self.assertEqual(len(lines), 4)
+
+
 class HistoryReplayTests(ChatTestBase):
     def test_continue_prints_transcript(self) -> None:
         self.run_cli(["第一句", "/exit"])
