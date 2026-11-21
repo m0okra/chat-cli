@@ -567,6 +567,128 @@ class SelectionTests(unittest.TestCase):
         self.assertIsNone(tui.app.selection_text())
 
 
+class ScrollAndDockTests(unittest.TestCase):
+    def make(self, width: int = 40, height: int = 12):
+        term = FakeTerminal(width, height)
+        term.start()
+        tui = TuiUI(terminal=term)
+        tui._handler = lambda _event: None
+        return tui, term
+
+    def test_clicking_jump_label_scrolls_to_bottom(self) -> None:
+        tui, _term = self.make(height=8)
+        for index in range(30):
+            tui.block(f"line{index}")
+        tui.app.render_frame()
+        tui.app.scroll_to_top()
+        tui.app.render_frame()
+        self.assertFalse(tui.app.follow)
+        rect = tui.app._jump_rect
+        self.assertIsNotNone(rect)
+        row, start, end = rect  # type: ignore[misc]
+        tui._handle_event(Mouse("press", 0, (start + end) // 2, row))
+        self.assertTrue(tui.app.follow)
+
+    def test_clicking_elsewhere_in_transcript_still_selects(self) -> None:
+        tui, _term = self.make(height=8)
+        for index in range(30):
+            tui.block(f"line{index}")
+        tui.app.render_frame()
+        tui.app.scroll_to_top()
+        tui.app.render_frame()
+        rect = tui.app._jump_rect
+        row, _start, _end = rect  # type: ignore[misc]
+        tui._handle_event(Mouse("press", 0, 0, row))
+        self.assertIsNotNone(tui.app.sel_anchor)
+
+    def test_selection_inside_input_area_copies_text(self) -> None:
+        from unittest import mock
+
+        tui, _term = self.make()
+        tui.set_input("输入区的文字")
+        tui.app.render_frame()
+        transcript_h = tui.app.transcript_height()
+        content_row = transcript_h + 2  # dock 第一行是上边框
+        with mock.patch.object(adapter, "clipboard") as fake:
+            fake.write_text.return_value = True
+            # 输入区没有 "> " 前缀，只有 1 列内边距：第 1 列就是“输”
+            tui._handle_event(Mouse("press", 0, 1, content_row))
+            tui._handle_event(Mouse("drag", 0, 6, content_row))
+            tui._handle_event(Mouse("release", 0, 6, content_row))
+        fake.write_text.assert_called_once()
+        copied = fake.write_text.call_args[0][0]
+        self.assertEqual(copied, "输入区")
+        self.assertNotIn("─", copied)
+
+    def test_dock_selection_does_not_need_scrolling(self) -> None:
+        tui, _term = self.make()
+        tui.set_input("一行字")
+        tui.app.render_frame()
+        transcript_h = tui.app.transcript_height()
+        tui.app.begin_selection(1, 1, area="dock")
+        tui.app.update_selection(1, 5, in_transcript=False)
+        self.assertEqual(tui.app.sel_drag_edge, 0)
+        self.assertIn("行", tui.app.selection_text() or "")
+        self.assertEqual(transcript_h, tui.app.transcript_height())
+
+    def test_branch_switch_replays_transcript(self) -> None:
+        """切分支后转录区要重建，否则屏幕上还留着旧分支的消息。"""
+        from unittest import mock
+
+        from chatcli import tree as tree_module
+        from chatcli import ui as ui_module
+        from chatcli.sessions import Session
+
+        tui, term = self.make()
+        session = Session.create("提示词")
+        session.append_message("user", "第一句")
+        session.append_message("assistant", "回答一")
+        tui.block("上一分支的残留")
+        tui.app.render_frame()
+        previous = ui_module.current()
+        ui_module.set_current(tui)
+        try:
+            with mock.patch.object(ui_module, "_current", tui):
+                tree_module._print_switch(session)
+        finally:
+            ui_module.set_current(previous)
+        tui.app.render_frame()
+        screen = "\n".join(term.screen_lines())
+        self.assertNotIn("上一分支的残留", screen)
+        self.assertIn("你 > 第一句", screen)
+
+    def test_clear_transcript_rebuilds_area(self) -> None:
+        tui, term = self.make()
+        tui.block("旧内容")
+        tui.app.render_frame()
+        self.assertIn("旧内容", "\n".join(term.screen_lines()))
+        self.assertTrue(tui.clear_transcript())
+        tui.app.render_frame()
+        self.assertNotIn("旧内容", "\n".join(term.screen_lines()))
+
+    def test_new_command_clears_transcript(self) -> None:
+        """回归：/new /clone /resume 要从“追加重放”变成“清空重建”。"""
+        from unittest import mock
+
+        from chatcli import ui as ui_module
+        from chatcli.commands import ChatState, dispatch
+        from chatcli.sessions import Session
+
+        tui, term = self.make()
+        tui.block("旧会话的内容")
+        tui.app.render_frame()
+        state = ChatState(Session.create("提示词"))
+        previous = ui_module.current()
+        ui_module.set_current(tui)
+        try:
+            with mock.patch.object(ui_module, "_current", tui):
+                dispatch(state, "/new", "")
+        finally:
+            ui_module.set_current(previous)
+        tui.app.render_frame()
+        self.assertNotIn("旧会话的内容", "\n".join(term.screen_lines()))
+
+
 class PanelTests(unittest.TestCase):
     def make(self, width: int = 50, height: int = 16):
         term = FakeTerminal(width, height)
@@ -623,6 +745,45 @@ class PanelTests(unittest.TestCase):
         for index in range(transcript_h, len(composed)):
             self.assertNotIn("┌", composed[index])
             self.assertNotIn("└", composed[index])
+
+    def test_panel_text_is_not_dimmed_by_background(self) -> None:
+        """回归：背景行是 DIM 提示时，属性曾漏进浮窗，浮窗里的字变深色。"""
+        from chatcli.tui.panel import Panel
+        from chatcli.tui.text import strip_ansi
+
+        dim = "\x1b[2m[提示] 很长很长很长很长很长很长很长很长很长很长很长很长很长\x1b[0m"
+        screen = [""] * 10
+        for row in (3, 4, 5):
+            screen[row] = dim
+        panel = Panel("会话树", [("1", "● [1] user 第一句")], "提示")
+        composed = panel.composite(screen, 60, 10)
+
+        # 浮窗的字符之前必须有一个 RESET，且浮窗自己的文本里不能带 DIM
+        for row in range(3, 6):
+            line = composed[row]
+            if "┌" in line:
+                head, inner = line.split("┌", 1)[0], line.split("┌", 1)[1].split("┐", 1)[0]
+            elif "└" in line:
+                head, inner = line.split("└", 1)[0], line.split("└", 1)[1].split("┘", 1)[0]
+            else:
+                head = line.split("│", 1)[0]
+                inner = line.split("│", 1)[1].rsplit("│", 1)[0]
+            self.assertTrue(head.endswith("\x1b[0m"), (row, repr(head)))
+            self.assertNotIn("\x1b[2m", inner, (row, repr(inner)))
+        # 内容不能被吃空
+        self.assertIn("会话树", strip_ansi(composed[3]))
+        self.assertIn("● [1] user 第一句", strip_ansi(composed[4]))
+
+    def test_panel_restores_background_style_to_the_right(self) -> None:
+        """浮窗右侧的背景文字应该保留原本的样式。"""
+        from chatcli.tui.panel import Panel
+
+        wide = "\x1b[36m" + "青" * 60 + "\x1b[0m"
+        panel = Panel("标题", [("1", "x")], "提示")
+        composed = panel.composite([wide] * 10, 60, 10)
+        row = composed[4]
+        # 行尾残留的背景文字前应重新贴上青色
+        self.assertIn("\x1b[36m", row.split("┐")[-1] or row)
 
     def test_highlight_covers_whole_row_even_with_inline_colors(self) -> None:
         """树行里夹着 `\\x1b[0m` 会把反显一起复位，必须先剥色再反显。"""

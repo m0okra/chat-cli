@@ -27,7 +27,18 @@ from typing import Protocol
 
 from .screen import Screen
 from .terminal import Terminal
-from .text import char_width, iter_tokens, pad, slice_cells, slice_columns, strip_ansi, truncate, visible_width
+from .text import (
+    RESET,
+    active_sgr,
+    char_width,
+    iter_tokens,
+    pad,
+    slice_cells,
+    slice_columns,
+    strip_ansi,
+    truncate,
+    visible_width,
+)
 from .transcript import Transcript
 
 SCROLLBAR_THUMB = "┃"
@@ -100,12 +111,15 @@ class App:
         self._scrollbar_chars: list[str] = []
         self.scrollbar_height = 0
         self.panel = None
-        # 选区：坐标是“转录区绝对行列”，列按显示列算
+        # 选区：坐标是“所在区域的绝对行列”，列按显示列算
+        self.sel_area = "transcript"   # transcript | dock
         self.sel_anchor: tuple[int, int] | None = None
         self.sel_focus: tuple[int, int] | None = None
         self.sel_drag_edge = 0          # -1 顶部 / +1 底部 / 0 不在边缘
         self._scrollbar_drag = False
         self._scrollbar_grab = 0
+        self._dock_lines: list[str] = []
+        self._jump_rect: tuple[int, int, int] | None = None
         self.last_frame_ms = 0.0
 
     # -- 外部操作 ------------------------------------------------------
@@ -150,25 +164,30 @@ class App:
 
     # -- 选区 ----------------------------------------------------------
     def content_point(self, row: int, col: int) -> tuple[int, int]:
-        """把屏幕坐标（转录区相对）转成转录区绝对（行, 列）。"""
-        line = self.top + max(0, row)
+        """把区域相对坐标转成（行, 列），列按显示列并限制在正文宽度内。"""
+        line = max(0, row) if self.sel_area == "dock" else self.top + max(0, row)
         return line, max(0, min(col, self._body_width() - 1))
 
-    def begin_selection(self, row: int, col: int) -> None:
+    def begin_selection(self, row: int, col: int, *, area: str = "transcript") -> None:
+        self.sel_area = area
         point = self.content_point(row, col)
         self.sel_anchor = point
         self.sel_focus = point
         self.sel_drag_edge = 0
         self.request_render()
 
-    def update_selection(self, row: int, col: int) -> None:
+    def update_selection(self, row: int, col: int, *, in_transcript: bool = True) -> None:
         if self.sel_anchor is None:
             return
         self.sel_focus = self.content_point(row, col)
+        if self.sel_area != "transcript":
+            self.sel_drag_edge = 0
+            self.request_render()
+            return
         transcript_h = self._transcript_height()
-        if row <= 0:
+        if in_transcript and row <= 0:
             self.sel_drag_edge = -1
-        elif row >= transcript_h - 1:
+        elif in_transcript and row >= transcript_h - 1:
             self.sel_drag_edge = 1
         else:
             self.sel_drag_edge = 0
@@ -184,6 +203,13 @@ class App:
         self.sel_focus = None
         self.sel_drag_edge = 0
         self.request_render()
+
+    # -- 跳转标记 ------------------------------------------------------
+    def jump_label_hit(self, row: int, col: int) -> bool:
+        if self._jump_rect is None:
+            return False
+        label_row, start_col, end_col = self._jump_rect
+        return row == label_row and start_col <= col <= end_col
 
     def has_selection(self) -> bool:
         return self.sel_anchor is not None and self.selection_text() is not None
@@ -202,7 +228,10 @@ class App:
             return None
         (start_line, start_col), (end_line, end_col) = span
         width = self._body_width()
-        lines = self.transcript.window(width, start_line, end_line - start_line + 1)
+        if self.sel_area == "dock":
+            lines = self._dock_lines[start_line : end_line + 1]
+        else:
+            lines = self.transcript.window(width, start_line, end_line - start_line + 1)
         pieces: list[str] = []
         last = len(lines) - 1
         for index, line in enumerate(lines):
@@ -309,12 +338,15 @@ class App:
 
         span = self.selection_range()
         self.scrollbar_height = transcript_h
+        transcript_span = span if self.sel_area == "transcript" else None
+        dock_span = span if self.sel_area == "dock" else None
+        self._jump_rect = None
 
         for row in range(transcript_h):
             text = visible[row] if row < len(visible) else ""
             text = truncate(text, max(1, body_width))
-            if span is not None:
-                text = self._highlight_row(text, self.top + row, span, body_width)
+            if transcript_span is not None:
+                text = self._highlight_row(text, self.top + row, transcript_span, body_width)
             self.screen.put(row, text)
 
         if scrollbar:
@@ -328,8 +360,12 @@ class App:
 
         self.screen.put(transcript_h, status_line)
 
-        for offset, line in enumerate(dock_lines[:dock_h]):
-            self.screen.put(transcript_h + 1 + offset, truncate(line, width))
+        self._dock_lines = list(dock_lines[:dock_h])
+        for offset, line in enumerate(self._dock_lines):
+            text = truncate(line, width)
+            if dock_span is not None:
+                text = self._highlight_row(text, offset, dock_span, width)
+            self.screen.put(transcript_h + 1 + offset, text)
 
         cursor = self.dock.cursor()
         if self.panel is not None:
@@ -410,17 +446,22 @@ class App:
             return
         start = max(0, (body_width - label_width) // 2)
         row = transcript_h - 1
+        self._jump_rect = (row, start, start + label_width - 1)
         base = self.screen.lines[row] if row < len(self.screen.lines) else ""
         left = _slice(base, 0, start)
         right = _slice(base, start + label_width, max(0, body_width - start - label_width))
-        self.screen.put(row, truncate(f"{left}{INVERSE_ON} {label}{INVERSE_OFF} {right}", self.screen.width))
+        # RESET 隔断：否则背景行的 DIM 等属性会漏进标记行
+        carry = active_sgr(left)
+        composed = f"{left}{RESET}{INVERSE_ON} {label}{INVERSE_OFF}{RESET}{carry}{right}"
+        self.screen.put(row, truncate(composed, self.screen.width))
 
     def _put_at(self, row: int, column: int, char: str) -> None:
         base = self.screen.lines[row] if row < len(self.screen.lines) else ""
         left = pad(_slice(base, 0, column), column)
         right = _slice(base, column + 1, max(0, self.screen.width - column - 1))
+        carry = active_sgr(left)
         # 注意：这里不能按字符串下标截断，左边可能含 ANSI 序列，必须按可见列截
-        self.screen.put(row, truncate(left + char + right, self.screen.width))
+        self.screen.put(row, truncate(f"{left}{RESET}{char}{RESET}{carry}{right}", self.screen.width))
 
     def _compose_status(self, width: int) -> str:
         flash = self._flash if self.flash_active() else None

@@ -258,8 +258,16 @@ class TuiUI:
             if on_scrollbar:
                 app.scrollbar_press(event.y)
                 self._gesture = "scrollbar"
+            elif app.jump_label_hit(event.y, event.x):
+                # 点 “↓ Jump to latest message” = 回到底部并恢复跟随
+                app.scroll_to_bottom()
+                self._gesture = None
             elif event.y < transcript_h:
                 app.begin_selection(event.y, event.x)
+                self._gesture = "selection"
+            elif event.y > transcript_h:
+                # 状态行不可选；输入区（dock）从 transcript_h + 1 开始
+                app.begin_selection(event.y - transcript_h - 1, event.x, area="dock")
                 self._gesture = "selection"
             return
 
@@ -269,7 +277,10 @@ class TuiUI:
             if self._gesture == "scrollbar":
                 app.scrollbar_drag(event.y)
             elif self._gesture == "selection":
-                app.update_selection(event.y, event.x)
+                if app.sel_area == "dock":
+                    app.update_selection(event.y - transcript_h - 1, event.x, in_transcript=False)
+                else:
+                    app.update_selection(event.y, event.x)
             return
 
         if event.kind == "release" and event.button == 0:
@@ -348,10 +359,13 @@ class TuiUI:
         # TUI 下预填就是真的写在编辑器里；主循环下一次拿到的输入已经带着它
         return None
 
-    def clear_transcript(self) -> None:
+    def clear_transcript(self) -> bool:
         with self.lock:
             self.transcript.clear()
+        self.app.clear_selection()
+        self.app.scroll_to_bottom()
         self.app.request_render()
+        return True
 
     def request_exit(self, text: str) -> None:
         self.notice(text, console.CYAN)

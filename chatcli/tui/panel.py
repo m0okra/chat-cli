@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from .. import console
-from .text import slice_columns, strip_ansi, truncate, visible_width
+from .text import RESET, active_sgr, slice_columns, strip_ansi, truncate, visible_width
 
 PANEL_MIN_WIDTH = 24
 PANEL_MAX_WIDTH = 100
@@ -159,7 +159,10 @@ class Panel:
             before += " " * max(0, left - visible_width(before))
             after_start = left + visible_width(line)
             after = slice_columns(base, after_start, max(0, width - after_start))
-            result[row] = before + line + after
+            # 关键：用 RESET 把背景行的样式隔断，否则 `\x1b[2m` 之类的属性会漏进浮窗，
+            # 让浮窗里的字变成深色；右侧再贴回背景行原本生效的样式。
+            carry = active_sgr(before)
+            result[row] = f"{before}{RESET}{line}{RESET}{carry}{after}"
         return result
 
 

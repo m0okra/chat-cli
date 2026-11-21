@@ -93,6 +93,7 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         # 换会话必须把待分叉点一并清掉：旧会话的节点 id 在新会话里可能根本不存在
         state.pending_parent = None
         state.branch_pending = False
+        ui.current().clear_transcript()
         ui.current().notice(
             f"[新会话] {new_session.id}（尚未保存） · 预设 {sampling.current_preset()} · "
             f"思考 {'开' if sampling.thinking() else '关'}",
@@ -115,6 +116,7 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         state.session = cloned
         state.pending_parent = None
         state.branch_pending = False
+        ui.current().clear_transcript()
         name = cloned.path.name if cloned.path else "未保存"
         ui.current().notice(
             f"[已克隆] {cloned.id} ← {source_id} · {len(cloned.entries)} 条 · {name}", console.CYAN
@@ -128,6 +130,7 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         state.session = picked
         state.pending_parent = None
         state.branch_pending = False
+        ui.current().clear_transcript()
         announce_resumed(state.session)
         return state
 

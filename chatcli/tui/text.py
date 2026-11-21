@@ -87,6 +87,24 @@ def strip_ansi(text: str) -> str:
     return "".join(value for kind, value in iter_tokens(text) if kind == "char")
 
 
+def active_sgr(text: str) -> str:
+    """返回这段话结束时**仍然生效**的 SGR 序列（拼回一个前缀）。
+
+    用于“把一行切成几段再拼回去”的场合：切出来的段自己不会闭合样式，直接相邻拼接
+    会让左边段的属性（比如 `\\x1b[2m`）漏进右边段，于是浮窗/浮层里的字莫名其妙变深。
+    正确做法是：`左段 + RESET + 中段 + RESET + active_sgr(左段) + 右段`。
+    """
+    active: list[str] = []
+    for kind, value in iter_tokens(text):
+        if kind != "ansi" or not _SGR.fullmatch(value):
+            continue
+        if value in ("\x1b[0m", "\x1b[m"):
+            active.clear()
+        else:
+            active.append(value)
+    return "".join(active)
+
+
 def truncate(text: str, width: int, ellipsis: str = "") -> str:
     """按显示列截断，保留沿途的转义序列；末尾补一个复位。
 

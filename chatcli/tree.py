@@ -202,6 +202,12 @@ def tree_title(session: Session, user_only: bool = False) -> str:
 def _print_switch(session: Session) -> None:
     count, chars = context_info(session)
     ui.current().notice(f"已切到 {node_label(session.leaf)} · 上下文 {count} 条 / {chars} 字", console.CYAN)
+    # 全屏下转录区是我们自己维护的，切分支后必须重建，否则屏幕上还留着旧分支的消息；
+    # plain 下 clear_transcript() 返回 False，保持“只打一行提示”的原行为。
+    if ui.current().clear_transcript():
+        from .transcript import print_transcript
+
+        print_transcript(session)
 
 
 def _begin_user_edit(session: Session, entry: dict) -> str | None:

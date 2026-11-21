@@ -205,6 +205,21 @@ class AppLayoutTests(unittest.TestCase):
         self.assertLessEqual(visible_width(term.screen_lines()[0]), 12)
         self.assertGreater(len([line for line in term.screen_lines() if "中" in line]), 1)
 
+    def test_jump_label_is_not_dimmed_by_background(self) -> None:
+        """回归：跳转标记盖在 DIM 提示上时，标记行曾跟着变深色。"""
+        app, term, transcript, _dock = self.make(height=8)
+        app.status = StatusInfo(left="x")
+        for index in range(6):
+            transcript.add(NoticeEntry(f"[提示] 第 {index} 条"))
+        app.render_frame()
+        app.scroll_to_top()
+        app.render_frame()
+        target = 3  # 最后一条转录行
+        raw = app.screen.lines[target]
+        self.assertIn("Jump to latest", raw)
+        head = raw.split("\x1b[7m")[0]
+        self.assertTrue(head.endswith("\x1b[0m"), repr(head))
+
     def test_status_survives_narrow_width(self) -> None:
         app, term, _transcript, _dock = self.make(width=8, height=6)
         app.status = StatusInfo(left="模型名", middle="上下文很多", right="↓")

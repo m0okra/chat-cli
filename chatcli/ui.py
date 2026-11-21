@@ -77,8 +77,12 @@ class UI(Protocol):
         已经在编辑器里，主循环下一次拿到的就是完整输入。
         """
 
-    def clear_transcript(self) -> None:
-        """清空并重建转录区（切分支后）。"""
+    def clear_transcript(self) -> bool:
+        """清空并重建转录区。返回 True 表示真的清空了（调用方据此决定要不要重放历史）。
+
+        plain 后端的转录区就是已经滚过去的 stdout，清不掉也不需要清 —— 返回 False，
+        于是 `/resume` 之类在行模式下依旧是“追加打印”，行为和改造前一致。
+        """
 
     def request_exit(self, text: str) -> None:
         """请求退出程序，`text` 是给 `choose()` 的默认动作之类的一次性说明。"""
@@ -187,8 +191,9 @@ class PlainUI:
     def consume_prefill(self) -> str | None:
         return self.take_pending_input()
 
-    def clear_transcript(self) -> None:
+    def clear_transcript(self) -> bool:
         """plain 下转录区就是滚过去的 stdout，清不掉也不需要清。"""
+        return False
 
     def request_exit(self, text: str) -> None:
         self.notice(text, console.CYAN)
