@@ -10,8 +10,10 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -136,6 +138,63 @@ class RunTuiIntegrationTests(unittest.TestCase):
         with self._patch():
             entry.run_tui(state)
         self.assertIsNotNone(state.session.leaf)
+
+    def test_resume_switches_prompt_and_session_for_next_turn(self) -> None:
+        """回归：/resume 后主循环闭包还拿着旧会话，下一轮仍用旧提示词并写回旧文件。"""
+        path_a = self.make_saved_session("PROMPT A", "A 问")
+        path_b = self.make_saved_session("PROMPT B", "B 问")
+        now = time.time()
+        os.utime(path_b, (now - 60, now - 60))
+        os.utime(path_a, (now, now))
+        # /resume 列表按 mtime 倒序：A 第 1 行，B 第 2 行
+        state = ChatState(load_session(path_a))
+
+        requests: list[list[dict]] = []
+
+        def recording_stream(messages):
+            requests.append([dict(message) for message in messages])
+            yield "content", "新回答"
+            yield "finish", "stop"
+
+        api.stream_chat = recording_stream
+        script = [[Key(char)] for char in "/resume"] + [
+            [Key("\r")],          # 执行 /resume
+            [Key("\x1b[B")],      # 列表里 ↓ 选到 B
+            [Key("\r")],          # 确认
+        ]
+        script += [[Key(char)] for char in "新问题"] + [[Key("\r")]]
+        script += [[] for _ in range(120)]
+        self.reader.script = script
+
+        with self._patch():
+            entry.run_tui(state)
+
+        self.assertEqual(state.session.path, path_b)
+        self.assertTrue(requests)
+        self.assertEqual(requests[-1][0], {"role": "system", "content": "PROMPT B"})
+        self.assertEqual(
+            [message["content"] for message in requests[-1][1:]],
+            ["B 问", "B 问 的旧回答", "新问题"],
+        )
+        self.assertEqual(
+            self.session_messages(path_b),
+            ["B 问", "B 问 的旧回答", "新问题", "新回答"],
+        )
+        self.assertEqual(self.session_messages(path_a), ["A 问", "A 问 的旧回答"])
+
+    def make_saved_session(self, prompt: str, question: str) -> Path:
+        session = Session.create(prompt)
+        session.append_message("user", question)
+        session.append_message("assistant", f"{question} 的旧回答")
+        assert session.path is not None
+        return session.path
+
+    def session_messages(self, path: Path) -> list[str]:
+        loaded = load_session(path)
+        return [
+            entry["message"]["content"] for entry in loaded.entries
+            if entry.get("type") == "message"
+        ]
 
     def test_esc_opens_the_tree_panel(self) -> None:
         """回归：Esc 曾经只弹一句“暂未接入”，根本没走 /tree。

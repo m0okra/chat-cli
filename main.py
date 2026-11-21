@@ -186,13 +186,13 @@ def run_tui(state: ChatState) -> None:
     from chatcli.tui.editor import Completion
     from chatcli.tui.app import StatusInfo
 
-    session = state.session
     results: Queue = Queue()
     cancel = threading.Event()
 
     def status() -> StatusInfo:
         thinking = "思考开" if sampling.thinking() else "思考关"
-        count, chars = context_info(session)
+        current = state.session
+        count, chars = context_info(current)
         return StatusInfo(
             left=f"{config.MODEL} · {thinking}",
             middle=f"上下文 {count} 条 / {chars} 字",
@@ -209,14 +209,18 @@ def run_tui(state: ChatState) -> None:
         print_header(state.session, False)
 
         def start_turn(text: str) -> None:
-            parent, user_entry, messages = begin_turn(session, text)
+            # /new、/clone、/resume 会换掉 state.session；必须用切换后的会话，
+            # 否则提示词、上下文和落盘目标全都还停在旧会话上。
+            current = state.session
+            parent, user_entry, messages = begin_turn(current, text)
             tui.message("user", text)
             tui.set_busy(True)
             cancel.clear()
             api.set_cancel(cancel)
 
             def worker() -> None:
-                results.put((parent, user_entry, run_turn(messages)))
+                # 会话引用跟着结果走：即使中途切了会话，也不能把这一轮写进新会话
+                results.put((current, parent, user_entry, run_turn(messages)))
 
             threading.Thread(target=worker, name="turn", daemon=True).start()
 
@@ -265,7 +269,7 @@ def run_tui(state: ChatState) -> None:
             nonlocal state
             while True:
                 try:
-                    parent, user_entry, result = results.get_nowait()
+                    session, parent, user_entry, result = results.get_nowait()
                 except Empty:
                     return
                 try:
