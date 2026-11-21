@@ -23,6 +23,13 @@ from chatcli.tui.terminal import FakeTerminal  # noqa: E402
 from chatcli.tui.text import visible_width  # noqa: E402
 from chatcli.tui.text import strip_ansi as strip_text  # noqa: E402
 
+
+def unsaved_session(entries: list[dict], prompt: str = "提示词") -> Session:
+    """构造只存在于内存里的会话（测试用，避免往真实的 sessions/ 写文件）。"""
+    session = Session(Session.create(prompt).header, entries)
+    session.leaf = entries[-1]["id"] if entries else None
+    return session
+
 # 探针实测：Ctrl+End、左键按下/松开、滚轮上×2、右键、粘贴、Esc
 PROBE = (
     "\x1b[1;5F"
@@ -693,12 +700,18 @@ class ScrollAndDockTests(unittest.TestCase):
 
         from chatcli import tree as tree_module
         from chatcli import ui as ui_module
-        from chatcli.sessions import Session
 
         tui, term = self.make()
-        session = Session.create("提示词")
-        session.append_message("user", "第一句")
-        session.append_message("assistant", "回答一")
+        session = unsaved_session([
+            {
+                "type": "message", "id": "1", "parentId": None,
+                "message": {"role": "user", "content": "第一句"},
+            },
+            {
+                "type": "message", "id": "2", "parentId": "1",
+                "message": {"role": "assistant", "content": "回答一"},
+            },
+        ])
         tui.block("上一分支的残留")
         tui.app.render_frame()
         previous = ui_module.current()
@@ -749,7 +762,7 @@ class TreeUserPreviewTests(unittest.TestCase):
     """选中 user：界面预览到它的父节点，原文进输入区，且不写 leaf 记录。"""
 
     def make_session(self) -> Session:
-        entries = [
+        return unsaved_session([
             {
                 "type": "message", "id": "1", "parentId": None,
                 "message": {"role": "user", "content": "第一问"},
@@ -766,10 +779,7 @@ class TreeUserPreviewTests(unittest.TestCase):
                 "type": "message", "id": "4", "parentId": "3",
                 "message": {"role": "assistant", "content": "回答二"},
             },
-        ]
-        session = Session(Session.create("提示词").header, entries)
-        session.leaf = "4"
-        return session
+        ])
 
     def test_user_selection_previews_parent_and_keeps_input(self) -> None:
         term = FakeTerminal(60, 16)
