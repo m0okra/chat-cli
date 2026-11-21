@@ -109,6 +109,7 @@ class App:
         self._dirty = True
         self._scrollbar_chars: list[str] = []
         self.scrollbar_height = 0
+        self.scrollbar_hover = False
         self.panel = None
         # 选区：坐标是“所在区域的绝对行列”，列按显示列算
         self.sel_area = "transcript"   # transcript | dock
@@ -295,6 +296,26 @@ class App:
     def scrollbar_release(self) -> None:
         self._scrollbar_drag = False
 
+    def update_scrollbar_hover(self, x: int, y: int) -> None:
+        """指针移动时更新悬停状态。
+
+        只有指针落在滚动条那一列、且纵向在轨道内才算悬停；拖动滑块期间强制保持激活，
+        否则指针一离开那一列，滑块就在手里变细了。悬停只改滑块的字形（┃ → █），
+        轨道与正文排版宽度都不变。
+        """
+        if self._scrollbar_drag:
+            hover = True
+        else:
+            geometry = self.scrollbar_geometry()
+            hover = bool(
+                geometry is not None
+                and x == geometry[0]
+                and geometry[1] <= y < geometry[1] + geometry[2]
+            )
+        if hover != self.scrollbar_hover:
+            self.scrollbar_hover = hover
+            self.request_render()
+
     # -- 布局 ----------------------------------------------------------
     def _body_width(self) -> int:
         """转录区的排版宽度：**总是**给滚动条留最右一列。
@@ -335,6 +356,8 @@ class App:
         visible = self.transcript.window(body_width, self.top, transcript_h)
 
         scrollbar = total > transcript_h
+        if not scrollbar or self.panel is not None:
+            self.scrollbar_hover = False
 
         span = self.selection_range()
         self.scrollbar_height = transcript_h
@@ -436,9 +459,14 @@ class App:
         self._scrollbar_chars = []
         for row in range(track):
             in_thumb = offset <= row < offset + thumb_h
-            char = SCROLLBAR_THUMB if in_thumb else SCROLLBAR_TRACK
-            self._scrollbar_chars.append(char)
-            self._put_at(row, column, char)
+            if in_thumb:
+                char = SCROLLBAR_THUMB_ACTIVE if self.scrollbar_hover else SCROLLBAR_THUMB
+            else:
+                char = SCROLLBAR_TRACK
+            # 整条滚动条都压暗，悬停只把滑块换成整格实心块（视觉上变粗），轨道不变
+            cell = _dim(char)
+            self._scrollbar_chars.append(cell)
+            self._put_at(row, column, cell)
 
     def _draw_jump_label(self, transcript_h: int, body_width: int) -> None:
         """把跳转标记盖在转录区最后一行上。
@@ -447,7 +475,8 @@ class App:
         双宽字整个隐藏（交给 `cover_columns`），所以前面是全角字时标记也不会挪位。
         """
         label = JUMP_LABEL
-        patch = f"{INVERSE_ON} {label} {INVERSE_OFF}"
+        # 提示本身压暗；INVERSE 放外层，DIM 不泄漏到左侧背景
+        patch = f"{INVERSE_ON}{_dim(f' {label} ')}{INVERSE_OFF}"
         patch_width = visible_width(patch)
         if patch_width > body_width:
             return   # 放不下就整个不画：截一半的 Ctrl+End 比没有更难看
@@ -465,7 +494,7 @@ class App:
     def _compose_status(self, width: int) -> str:
         """拼状态行。**只有左+中走 DIM**，右侧那格保持默认亮度。
 
-        右格是整行里唯一会变的东西（生成中…／复制 flash／↓），压暗它等于把反馈藏进背景；
+        右格是整行里唯一会变的东西（生成中…／复制 flash），压暗它等于把反馈藏进背景；
         左+中是常量信息，压暗才让整行退成页脚。DIM 写死不跟 `console.colorize` 走——
         那个在非 tty（含黄金画面测试）下会直接吞掉颜色码，测不到就成了摆设。
         """
@@ -474,8 +503,6 @@ class App:
             self._flash = None
         info = self.status
         right = flash or info.right
-        if not self.follow and not right:
-            right = "↓"
 
         left, middle = info.left, info.middle
         static = left

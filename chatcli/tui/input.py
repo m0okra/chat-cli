@@ -42,8 +42,8 @@ class Paste:
 
 @dataclass(frozen=True)
 class Mouse:
-    kind: str     # press | release | drag | wheel
-    button: int   # 0 左 / 1 中 / 2 右 / 64 滚轮上 / 65 滚轮下
+    kind: str     # press | release | drag | move | wheel
+    button: int   # 0 左 / 1 中 / 2 右 / 3 无按键（move）；64 滚轮上 / 65 滚轮下
     x: int
     y: int
 
@@ -144,8 +144,8 @@ def _parse_mouse(seq: str) -> Mouse | None:
     base = code & 3
     if code & 64:  # 滚轮
         return Mouse("wheel", 64 + base, x, y)
-    if code & 32:  # 按住移动
-        return Mouse("drag", base, x, y)
+    if code & 32:  # 移动：低两位为 3 表示没有按键（悬停）
+        return Mouse("move", base, x, y) if base == 3 else Mouse("drag", base, x, y)
     return Mouse("release" if final == "m" else "press", base, x, y)
 
 

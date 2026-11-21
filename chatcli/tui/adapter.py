@@ -233,6 +233,12 @@ class TuiUI:
         app = self.app
         width = app.screen.width
         transcript_h = app.transcript_height()
+        if event.kind == "move":
+            app.update_scrollbar_hover(event.x, event.y)
+            return
+        if event.kind != "drag":
+            # 拖动中不重新判定：拖滑块时指针会离开滚动条列，但滑块应保持激活
+            app.update_scrollbar_hover(event.x, event.y)
         on_scrollbar = event.x >= width - 1 and app.scrollbar_geometry() is not None
 
         if event.kind == "wheel":
@@ -295,6 +301,7 @@ class TuiUI:
                     self.flash(f"已复制 {count} 字" if ok else f"已选中 {count} 字（写剪贴板失败）")
                 app.request_render()
             app.scrollbar_release()
+            app.update_scrollbar_hover(event.x, event.y)
             self._gesture = None
             return
 

@@ -15,7 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from chatcli import config  # noqa: E402
+from chatcli import config, console  # noqa: E402
 from chatcli.tui.app import App, NullDock, StatusInfo  # noqa: E402
 from chatcli.tui.terminal import FakeTerminal  # noqa: E402
 from chatcli.tui.text import strip_ansi, visible_width  # noqa: E402
@@ -210,7 +210,7 @@ class AppLayoutTests(unittest.TestCase):
         transcript = Transcript()
         dock = NullDock()
         app = App(term, transcript, dock)
-        app.status = StatusInfo(left="模型", middle="上下文", right="↓")
+        app.status = StatusInfo(left="模型", middle="上下文", right="生成中")
         return app, term, transcript, dock
 
     def test_four_segments_are_placed(self) -> None:
@@ -232,7 +232,7 @@ class AppLayoutTests(unittest.TestCase):
         self.assertIn("模型", lines[-1])
 
     def test_status_dim_covers_only_the_static_part(self) -> None:
-        """左侧常量走 DIM，右侧（生成中/flash/↓）保持默认亮度。"""
+        """左侧常量走 DIM，右侧（生成中/flash）保持默认亮度。"""
         app, _term, _transcript, _dock = self.make()
         app.status = StatusInfo(left="模型", middle="上下文", right="生成中")
         app.render_frame()
@@ -328,14 +328,16 @@ class AppLayoutTests(unittest.TestCase):
         transcript.add(BlockEntry("中文中文中文中文中文中文"))
         app.render_frame()
         self.assertEqual(term.screen_lines()[0].count("中"), 6)
-        self.assertEqual(len([line for line in term.screen_lines() if "中" in line]), 1)
+        visible = term.screen_lines()[: app.transcript_height()]
+        self.assertEqual(len([line for line in visible if "中" in line]), 1)
         term.resize(12, 8)
         app.render_frame()
         self.assertLessEqual(visible_width(term.screen_lines()[0]), 12)
-        self.assertGreater(len([line for line in term.screen_lines() if "中" in line]), 1)
+        visible = term.screen_lines()[: app.transcript_height()]
+        self.assertGreater(len([line for line in visible if "中" in line]), 1)
 
-    def test_jump_label_is_not_dimmed_by_background(self) -> None:
-        """回归：跳转标记盖在 DIM 提示上时，标记行曾跟着变深色。"""
+    def test_jump_label_is_dimmed_but_isolated_from_background(self) -> None:
+        """标记自己叠一层 DIM；左侧背景的样式仍不能漏进来。"""
         app, term, transcript, _dock = self.make(height=8)
         app.status = StatusInfo(left="x")
         for index in range(6):
@@ -348,6 +350,53 @@ class AppLayoutTests(unittest.TestCase):
         self.assertIn("点击移动至最下", raw)
         head = raw.split("\x1b[7m")[0]
         self.assertTrue(head.endswith("\x1b[0m"), repr(head))
+        patch = raw.split("\x1b[7m", 1)[1]
+        self.assertIn(console.DIM, patch)
+
+    def test_scrollbar_cells_are_dimmed(self) -> None:
+        app, _term, transcript, _dock = self.make(height=8)
+        for index in range(10):
+            transcript.add(BlockEntry(f"line{index}"))
+        app.render_frame()
+        self.assertTrue(app._scrollbar_chars)
+        for cell in app._scrollbar_chars:
+            self.assertTrue(cell.startswith(console.DIM), repr(cell))
+            self.assertTrue(cell.endswith(console.RESET), repr(cell))
+
+    def test_hovering_scrollbar_thickens_only_the_thumb(self) -> None:
+        app, _term, transcript, _dock = self.make(height=8)
+        for index in range(10):
+            transcript.add(BlockEntry(f"line{index}"))
+        app.render_frame()
+        geometry = app.scrollbar_geometry()
+        self.assertIsNotNone(geometry)
+        column, _top, _track, thumb_top, thumb_h = geometry  # type: ignore[misc]
+        track_rows = [
+            row for row in range(app.transcript_height())
+            if not thumb_top <= row < thumb_top + thumb_h
+        ]
+
+        app.update_scrollbar_hover(column, thumb_top)
+        app.render_frame()
+        self.assertTrue(app.scrollbar_hover)
+        self.assertEqual(strip_ansi(app._scrollbar_chars[thumb_top]), "█")
+        for row in track_rows:
+            self.assertEqual(strip_ansi(app._scrollbar_chars[row]), "│")
+
+        app.update_scrollbar_hover(column - 1, thumb_top)
+        app.render_frame()
+        self.assertFalse(app.scrollbar_hover)
+        self.assertEqual(strip_ansi(app._scrollbar_chars[thumb_top]), "┃")
+
+    def test_scrolling_away_does_not_add_arrow_to_status(self) -> None:
+        app, term, transcript, _dock = self.make(height=8)
+        for index in range(10):
+            transcript.add(BlockEntry(f"line{index}"))
+        app.render_frame()
+        app.scroll_to_top()
+        app.render_frame()
+        self.assertFalse(app.follow)
+        self.assertNotIn("↓", term.screen_lines()[-1])
 
     def test_jump_label_column_is_stable_over_wide_chars(self) -> None:
         """回归：标记左侧的全角字被边界切开时，那半个字被丢掉会让标记整体左移一格。"""
@@ -369,7 +418,7 @@ class AppLayoutTests(unittest.TestCase):
 
     def test_status_survives_narrow_width(self) -> None:
         app, term, _transcript, _dock = self.make(width=8, height=6)
-        app.status = StatusInfo(left="模型名", middle="上下文很多", right="↓")
+        app.status = StatusInfo(left="模型名", middle="上下文很多", right="生成中")
         app.render_frame()
         self.assertLessEqual(visible_width(term.screen_lines()[-1]), 8)
 

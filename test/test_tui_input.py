@@ -47,6 +47,14 @@ class SplitTests(unittest.TestCase):
         self.assertIsInstance(events[7], Paste)
         self.assertEqual(events[7].text, "python _probe\\console_probe.py --interactive")
 
+    def test_motion_without_button_is_move(self) -> None:
+        events, _ = split_sequences("\x1b[<35;45;26M")
+        self.assertEqual(events, [Mouse("move", 3, 44, 25)])
+
+    def test_motion_with_button_is_drag(self) -> None:
+        events, _ = split_sequences("\x1b[<32;45;26M")
+        self.assertEqual(events, [Mouse("drag", 0, 44, 25)])
+
     def test_partial_sequence_is_buffered(self) -> None:
         events, remainder = split_sequences("\x1b[<0;45")
         self.assertEqual(events, [])
@@ -574,6 +582,43 @@ class ScrollAndDockTests(unittest.TestCase):
         tui = TuiUI(terminal=term)
         tui._handler = lambda _event: None
         return tui, term
+
+    def test_mouse_move_over_scrollbar_activates_thumb(self) -> None:
+        tui, _term = self.make(height=8)
+        for index in range(30):
+            tui.block(f"line{index}")
+        tui.app.render_frame()
+        geometry = tui.app.scrollbar_geometry()
+        self.assertIsNotNone(geometry)
+        column, _top, _track, thumb_top, _thumb_h = geometry  # type: ignore[misc]
+
+        tui._handle_event(Mouse("move", 3, column, thumb_top))
+        tui.app.render_frame()
+        self.assertTrue(tui.app.scrollbar_hover)
+        self.assertEqual(strip_text(tui.app._scrollbar_chars[thumb_top]), "█")
+
+        tui._handle_event(Mouse("move", 3, column - 1, thumb_top))
+        tui.app.render_frame()
+        self.assertFalse(tui.app.scrollbar_hover)
+        self.assertEqual(strip_text(tui.app._scrollbar_chars[thumb_top]), "┃")
+
+    def test_dragging_scrollbar_keeps_thumb_active(self) -> None:
+        tui, _term = self.make(height=8)
+        for index in range(30):
+            tui.block(f"line{index}")
+        tui.app.render_frame()
+        geometry = tui.app.scrollbar_geometry()
+        self.assertIsNotNone(geometry)
+        column, _top, _track, thumb_top, _thumb_h = geometry  # type: ignore[misc]
+
+        tui._handle_event(Mouse("press", 0, column, thumb_top))
+        tui._handle_event(Mouse("drag", 0, column - 5, thumb_top - 2))
+        tui.app.render_frame()
+        self.assertTrue(tui.app.scrollbar_hover)
+
+        tui._handle_event(Mouse("release", 0, column - 5, thumb_top - 2))
+        tui.app.render_frame()
+        self.assertFalse(tui.app.scrollbar_hover)
 
     def test_clicking_jump_label_scrolls_to_bottom(self) -> None:
         tui, _term = self.make(height=8)

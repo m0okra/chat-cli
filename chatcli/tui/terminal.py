@@ -29,8 +29,9 @@ SYNC_ON = "\x1b[?2026h"
 SYNC_OFF = "\x1b[?2026l"
 CURSOR_HIDE = "\x1b[?25l"
 CURSOR_SHOW = "\x1b[?25h"
-MOUSE_ON = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
-MOUSE_OFF = "\x1b[?1006l\x1b[?1002l\x1b[?1000l"
+# 1003 = 任意鼠标移动都上报（悬停需要）；滚动条只用 1002 收不到“没按键的移动”
+MOUSE_ON = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h"
+MOUSE_OFF = "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l"
 PASTE_ON = "\x1b[?2004h"
 PASTE_OFF = "\x1b[?2004l"
 
