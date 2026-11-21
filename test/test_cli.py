@@ -546,6 +546,62 @@ class HistoryReplayTests(ChatTestBase):
         self.assertIn("[回答] 半截", buf.getvalue())
 
 
+class PlainSpacingTests(ChatTestBase):
+    """plain 模式的排版与 TUI 同一套：消息前空一行，思考与回答不空行。"""
+
+    def test_reasoning_and_answer_stay_adjacent(self) -> None:
+        _code, out = self.run_cli(["问题", "/exit"])
+        self.assertIn("[思考] 思考内容\n[回答] 回答内容", out)
+        self.assertNotIn("[思考] 思考内容\n\n[回答]", out)
+
+    def test_blank_line_precedes_the_message(self) -> None:
+        _code, out = self.run_cli(["问题", "/exit"])
+        # 管道里没有终端回显，prompt 后面只剩这一行从 _begin() 来的换行
+        self.assertIn("你 > \n[思考] 思考内容", out)
+
+    def test_failed_turn_leaves_no_blank_line(self) -> None:
+        def broken_stream(messages):
+            raise RuntimeError("连不上")
+            yield  # pragma: no cover
+
+        api.stream_chat = broken_stream
+        _code, out = self.run_cli(["问题", "/exit"])
+        self.assertNotIn("\n\n[回答]", out)
+        self.assertIn("[错误]", out)
+
+    def test_replay_keeps_the_same_spacing(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        _code, out = self.run_cli(["/exit"], argv=["--continue"])
+        self.assertIn("你 > 第一句\n\n[思考] 思考内容\n[回答] 回答内容", out)
+
+
+class PlainMessageSpacingTests(unittest.TestCase):
+    """`_PlainMessage` 的逐字节排版（不进 main，直接看接口层）。"""
+
+    def render(self, events) -> str:
+        from chatcli.ui import _PlainMessage
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            handle = _PlainMessage("assistant")
+            for text, reasoning in events:
+                handle.append(text, reasoning=reasoning)
+            handle.end()
+        return buf.getvalue()
+
+    def test_message_starts_after_a_blank_line(self) -> None:
+        self.assertEqual(self.render([("答案", False)]), "\n[回答] 答案\n")
+
+    def test_reasoning_and_answer_are_adjacent(self) -> None:
+        self.assertEqual(
+            self.render([("想", True), ("答案", False)]),
+            "\n[思考] 想\n[回答] 答案\n",
+        )
+
+    def test_empty_message_prints_nothing(self) -> None:
+        self.assertEqual(self.render([("", True)]), "")
+
+
 class CloneCommandTests(ChatTestBase):
     """`/clone`：把当前活动分支复制成新会话，原文件与分支外的记录都不受影响。"""
 

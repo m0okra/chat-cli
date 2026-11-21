@@ -259,15 +259,15 @@ class TuiUI:
                 app.scrollbar_press(event.y)
                 self._gesture = "scrollbar"
             elif app.jump_label_hit(event.y, event.x):
-                # 点 “↓ Jump to latest message” = 回到底部并恢复跟随
+                # 点 “↓ 点击移动至最下 · Ctrl+End” = 回到底部并恢复跟随
                 app.scroll_to_bottom()
                 self._gesture = None
             elif event.y < transcript_h:
                 app.begin_selection(event.y, event.x)
                 self._gesture = "selection"
-            elif event.y > transcript_h:
-                # 状态行不可选；输入区（dock）从 transcript_h + 1 开始
-                app.begin_selection(event.y - transcript_h - 1, event.x, area="dock")
+            elif event.y < app.screen.height - 1:
+                # 输入区紧贴转录区（屏幕最后一行是状态行，不可选）
+                app.begin_selection(event.y - transcript_h, event.x, area="dock")
                 self._gesture = "selection"
             return
 
@@ -278,7 +278,7 @@ class TuiUI:
                 app.scrollbar_drag(event.y)
             elif self._gesture == "selection":
                 if app.sel_area == "dock":
-                    app.update_selection(event.y - transcript_h - 1, event.x, in_transcript=False)
+                    app.update_selection(event.y - transcript_h, event.x, in_transcript=False)
                 else:
                     app.update_selection(event.y, event.x)
             return

@@ -95,14 +95,24 @@ class _PlainMessage:
     """把 `[思考] …[回答] …` 这段流式打印原样复刻出来。
 
     前缀是**惰性**打的：思考先到就打 `[思考] `，正文先到就打 `[回答] `。
-    从思考切到正文时补一个换行（和改造前的行为逐字节一致，测试依赖它）。
+    排版与 TUI 对齐（`tui/transcript.py` 的 `_needs_gap`）：消息前空一行；
+    而思考切正文只换行不空行——两者是同一次输入的两个产物，隔开就像两段话了。
+    前缀仍然只在真的有内容时才打，所以空/报错的一轮不会在屏幕上留下多余的空白。
     """
 
     def __init__(self, role: str) -> None:
         self.role = role
         self._in_reasoning = False
         self._answer_started = False
+        self._started = False
         self.ended = False
+
+    def _begin(self) -> None:
+        """整条消息的第一段之前空一行。只做一次。"""
+        if self._started:
+            return
+        self._started = True
+        print()
 
     def append(self, text: str, reasoning: bool = False) -> None:
         if not text:
@@ -110,14 +120,16 @@ class _PlainMessage:
         if reasoning:
             if not self._in_reasoning:
                 self._in_reasoning = True
+                self._begin()
                 print(console.colorize("[思考] ", console.YELLOW), end="", flush=True)
             print(console.colorize(text, console.DIM), end="", flush=True)
             return
         if self._in_reasoning:
-            print()
+            print()   # 收尾思考那一行（不额外空行：思考与回答属于同一次输出）
             self._in_reasoning = False
         if not self._answer_started:
             self._answer_started = True
+            self._begin()
             print(console.colorize("[回答] ", console.GREEN), end="", flush=True)
         print(text, end="", flush=True)
 

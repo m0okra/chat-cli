@@ -5,11 +5,11 @@
 
     ┌ transcript（吃剩余高度，可滚动，最右 1 列滚动条）┐
     │ …                                                │
-    │ ↓ Jump to latest message   ← 滚离底部时出现在最后一行
-    ├──────────────────────────────────────────────────┤
-    │ 状态行（1 行）                                    │
+    │ ↓ 点击移动至最下 · Ctrl+End  ← 滚离底部时出现在最后一行
     ├──────────────────────────────────────────────────┤
     │ dock：输入区（含上下边框，高度自适应）             │
+    ├──────────────────────────────────────────────────┤
+    │ 状态行（1 行，贴屏幕最后一行；左+中 DIM）          │
     └──────────────────────────────────────────────────┘
 
 浮层（会话树、会话列表）不在这里：`Panel` 画进同一块屏幕缓冲，由 `App` 在帧末叠加。
@@ -25,16 +25,15 @@ import time
 from dataclasses import dataclass
 from typing import Protocol
 
+from .. import console
 from .screen import Screen
 from .terminal import Terminal
 from .text import (
     RESET,
-    active_sgr,
     char_width,
+    cover_columns,
     iter_tokens,
-    pad,
     slice_cells,
-    slice_columns,
     strip_ansi,
     truncate,
     visible_width,
@@ -44,7 +43,7 @@ from .transcript import Transcript
 SCROLLBAR_THUMB = "┃"
 SCROLLBAR_THUMB_ACTIVE = "█"
 SCROLLBAR_TRACK = "│"
-JUMP_LABEL = "↓ Jump to latest message"
+JUMP_LABEL = "↓ 点击移动至最下 · Ctrl+End"
 INVERSE_ON = "\x1b[7m"
 INVERSE_OFF = "\x1b[27m"
 FLASH_SECONDS = 3.0
@@ -325,8 +324,9 @@ class App:
         status_line = self._compose_status(width)
         dock_h = min(max(1, len(dock_lines)), max(1, height - 2))
         transcript_h = max(1, height - dock_h - 1)
-        if transcript_h + dock_h + 1 > height:  # 屏幕太矮
+        if transcript_h + dock_h + 1 > height:  # 屏幕太矮：先砍输入区，状态行恒占最后一行
             dock_h = max(0, height - transcript_h - 1)
+            transcript_h = max(1, height - dock_h - 1)
 
         body_width = self._body_width()
         total = self.transcript.height(body_width)
@@ -358,14 +358,15 @@ class App:
                 row = transcript_h - 1
                 self._put_at(row, width - 1, self._scrollbar_chars[row])
 
-        self.screen.put(transcript_h, status_line)
-
         self._dock_lines = list(dock_lines[:dock_h])
         for offset, line in enumerate(self._dock_lines):
             text = truncate(line, width)
             if dock_span is not None:
                 text = self._highlight_row(text, offset, dock_span, width)
-            self.screen.put(transcript_h + 1 + offset, text)
+            self.screen.put(transcript_h + offset, text)
+
+        # 状态行固定在最后一行：夹在转录区和输入区中间会把「刚说的话」和「正要打的字」隔开
+        self.screen.put(height - 1, status_line)
 
         cursor = self.dock.cursor()
         if self.panel is not None:
@@ -376,7 +377,7 @@ class App:
         absolute = None
         if cursor is not None:
             row, col = cursor
-            absolute = (transcript_h + 1 + row, col)
+            absolute = (transcript_h + row, col)
         self.screen.flush(absolute)
 
         self._dirty = False
@@ -440,30 +441,34 @@ class App:
             self._put_at(row, column, char)
 
     def _draw_jump_label(self, transcript_h: int, body_width: int) -> None:
-        label = truncate(JUMP_LABEL, max(1, body_width), "")
-        label_width = visible_width(label)
-        if label_width + 2 > body_width:
-            return
-        start = max(0, (body_width - label_width) // 2)
+        """把跳转标记盖在转录区最后一行上。
+
+        位置只由 `body_width` 与标记宽度决定，与底下写了什么无关；标记边界上被切开的
+        双宽字整个隐藏（交给 `cover_columns`），所以前面是全角字时标记也不会挪位。
+        """
+        label = JUMP_LABEL
+        patch = f"{INVERSE_ON} {label} {INVERSE_OFF}"
+        patch_width = visible_width(patch)
+        if patch_width > body_width:
+            return   # 放不下就整个不画：截一半的 Ctrl+End 比没有更难看
+        start = max(0, (body_width - patch_width) // 2)
         row = transcript_h - 1
-        self._jump_rect = (row, start, start + label_width - 1)
+        self._jump_rect = (row, start, start + patch_width - 1)
         base = self.screen.lines[row] if row < len(self.screen.lines) else ""
-        left = _slice(base, 0, start)
-        right = _slice(base, start + label_width, max(0, body_width - start - label_width))
-        # RESET 隔断：否则背景行的 DIM 等属性会漏进标记行
-        carry = active_sgr(left)
-        composed = f"{left}{RESET}{INVERSE_ON} {label}{INVERSE_OFF}{RESET}{carry}{right}"
-        self.screen.put(row, truncate(composed, self.screen.width))
+        self.screen.put(row, truncate(cover_columns(base, start, patch), self.screen.width))
 
     def _put_at(self, row: int, column: int, char: str) -> None:
         base = self.screen.lines[row] if row < len(self.screen.lines) else ""
-        left = pad(_slice(base, 0, column), column)
-        right = _slice(base, column + 1, max(0, self.screen.width - column - 1))
-        carry = active_sgr(left)
-        # 注意：这里不能按字符串下标截断，左边可能含 ANSI 序列，必须按可见列截
-        self.screen.put(row, truncate(f"{left}{RESET}{char}{RESET}{carry}{right}", self.screen.width))
+        # 不能按字符串下标改：左边可能含 ANSI 序列，必须按可见列盖
+        self.screen.put(row, truncate(cover_columns(base, column, char), self.screen.width))
 
     def _compose_status(self, width: int) -> str:
+        """拼状态行。**只有左+中走 DIM**，右侧那格保持默认亮度。
+
+        右格是整行里唯一会变的东西（生成中…／复制 flash／↓），压暗它等于把反馈藏进背景；
+        左+中是常量信息，压暗才让整行退成页脚。DIM 写死不跟 `console.colorize` 走——
+        那个在非 tty（含黄金画面测试）下会直接吞掉颜色码，测不到就成了摆设。
+        """
         flash = self._flash if self.flash_active() else None
         if self._flash and flash is None:
             self._flash = None
@@ -473,25 +478,24 @@ class App:
             right = "↓"
 
         left, middle = info.left, info.middle
-        line = left
+        static = left
         if middle:
             gap = 1 if left else 0
-            room = width - visible_width(line) - gap
+            room = width - visible_width(left) - gap
             if visible_width(middle) <= room:
-                line += " " * gap + middle
+                static = left + " " * gap + middle
         right_width = visible_width(right)
         if right and right_width < width:
-            fill = width - visible_width(line) - right_width
+            fill = width - visible_width(static) - right_width
             if fill >= 1:
-                line += " " * fill + right
-            elif middle:  # 挤不下就丢掉中段再试
-                line = left
-                fill = width - visible_width(line) - right_width
-                line += " " * max(1, fill) + right
-        return truncate(line, width)
+                return truncate(_dim(static) + " " * fill + right, width)
+            if middle:  # 挤不下就丢掉中段再试
+                static = left
+                fill = width - visible_width(static) - right_width
+                return truncate(_dim(static) + " " * max(1, fill) + right, width)
+        return truncate(_dim(static), width)
 
 
-def _slice(text: str, start: int, length: int) -> str:
-    """按列切片（转义序列保留），供状态行/滚动条这类原地覆写使用。"""
-
-    return slice_columns(text, max(0, start), max(0, length))
+def _dim(text: str) -> str:
+    """把常量信息包成 DIM；空串不加样式（否则每帧白写一对转义）。"""
+    return f"{console.DIM}{text}{RESET}" if text else ""

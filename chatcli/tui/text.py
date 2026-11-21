@@ -184,6 +184,43 @@ def slice_columns(text: str, start: int, length: int) -> str:
     return "".join(out)
 
 
+def cover_columns(text: str, start: int, patch: str) -> str:
+    """把 `patch` 盖在 `text` 从第 `start` 列起的区域上，返回整行。
+
+    **`patch` 的起始列恒等于 `start`**：边界上被切开、只露出半格的双宽字整个隐藏成
+    空格。早先直接用严格切片拼三段，被丢掉的半格会让 `patch` 整体左移一格——表现
+    就是“提示框前面是全角字时位置乱跳”。pi-tui 同样是隐藏而不是挤出格子。
+
+    `patch` 前后各自 RESET 隔断，左边段的样式（比如 DIM 提示）不会漏进 `patch`，
+    而 `patch` 之后又用 `active_sgr` 把左边段的样式接回去。
+    """
+    start = max(0, start)
+    patch_width = visible_width(patch)
+    if patch_width <= 0:
+        return text
+    end = start + patch_width
+    left = pad(slice_columns(text, 0, start), start)
+    right = slice_columns(text, end, max(0, visible_width(text) - end))
+    # 右边界上被切开的双宽字：它落在 end 之后的那半格也得留成空格，否则后面整段左移
+    lead = _straddle_gap(text, end)
+    return f"{left}{RESET}{patch}{RESET}{active_sgr(left)}{lead}{right}"
+
+
+def _straddle_gap(text: str, boundary: int) -> str:
+    """`boundary` 处被切开、只剩右半格的双宽字，需要补的空格。"""
+    column = 0
+    for kind, value in iter_tokens(text):
+        if kind == "ansi":
+            continue
+        char_w = char_width(value)
+        if column >= boundary:
+            return ""
+        if column + char_w > boundary:
+            return " " * (column + char_w - boundary)
+        column += char_w
+    return ""
+
+
 def wrap(text: str, width: int) -> list[str]:
     """按显示列折行。中文逐字断，西文优先在空格处断。
 

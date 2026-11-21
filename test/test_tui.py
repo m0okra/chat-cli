@@ -95,6 +95,32 @@ class SliceTests(unittest.TestCase):
         self.assertEqual(tui_text.slice_columns("中文字", 2, 2), "文")
 
 
+class CoverColumnsTests(unittest.TestCase):
+    """把一段文字盖在指定列上：起始列恒不变，被切开的双宽字整个隐藏。"""
+
+    def visible(self, text: str) -> str:
+        return tui_text.strip_ansi(text)
+
+    def test_ascii_outside_untouched(self) -> None:
+        self.assertEqual(self.visible(tui_text.cover_columns("abcdef", 2, "XY")), "abXYef")
+
+    def test_patch_keeps_its_column_over_wide_chars(self) -> None:
+        """回归：边界上的半个全角字被丢掉后，`patch` 曾整体左移一格。"""
+        for base in ("答答答答", "a答答答"):
+            out = self.visible(tui_text.cover_columns(base, 3, "XY"))
+            self.assertEqual(tui_text.visible_width(out), tui_text.visible_width(base), base)
+            self.assertEqual(tui_text.visible_width(out[: out.index("X")]), 3, base)
+
+    def test_half_covered_wide_char_becomes_blank(self) -> None:
+        out = self.visible(tui_text.cover_columns("答答", 1, "XY"))
+        self.assertEqual(out, " XY ")
+
+    def test_style_of_the_left_part_does_not_leak_into_patch(self) -> None:
+        raw = tui_text.cover_columns("\x1b[2mab\x1b[0mcd", 2, "XY")
+        head = raw.split("XY")[0]
+        self.assertTrue(head.endswith("\x1b[0m"), repr(head))
+
+
 class FakeTerminalTests(unittest.TestCase):
     def test_absolute_positioning_and_erase(self) -> None:
         term = FakeTerminal(10, 3)

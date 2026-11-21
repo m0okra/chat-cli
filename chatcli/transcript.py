@@ -74,6 +74,12 @@ def print_transcript(session: Session, last: int = 0) -> None:
         console.colorize(f"{title} · 上下文 {context_count} 条 / {context_chars} 字", console.CYAN),
         console.colorize("─" * 60, console.DIM),
     ]
+
+    def gap() -> None:
+        """消息之间留一个空行。与 TUI 实时排版同一套规则：上一行已经是空的不重复插。"""
+        if lines and lines[-1] != "":
+            lines.append("")
+
     for entry in rows:
         if entry.get("type") == "error":
             body = str(entry.get("message") or "")
@@ -84,9 +90,11 @@ def print_transcript(session: Session, last: int = 0) -> None:
         message = entry.get("message") or {}
         if message.get("role") == "user":
             content = (message.get("content") or "").rstrip("\n")
+            gap()
             lines.append(console.colorize("你 > ", console.GREEN) + content)
             continue
 
+        gap()
         lines.append(_replayed_turn_text(message))
         lines.append("")
     ui.current().block("\n".join(lines))

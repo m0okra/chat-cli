@@ -608,7 +608,7 @@ class ScrollAndDockTests(unittest.TestCase):
         tui.set_input("输入区的文字")
         tui.app.render_frame()
         transcript_h = tui.app.transcript_height()
-        content_row = transcript_h + 2  # dock 第一行是上边框
+        content_row = transcript_h + 1  # dock 第一行（第 0 行）是上边框
         with mock.patch.object(adapter, "clipboard") as fake:
             fake.write_text.return_value = True
             # 输入区没有 "> " 前缀，只有 1 列内边距：第 1 列就是“输”
@@ -619,6 +619,15 @@ class ScrollAndDockTests(unittest.TestCase):
         copied = fake.write_text.call_args[0][0]
         self.assertEqual(copied, "输入区")
         self.assertNotIn("─", copied)
+
+    def test_status_line_is_not_selectable(self) -> None:
+        """屏幕最后一行是状态行，按下去不能开选区（也不能把光标落到输入区之外）。"""
+        tui, _term = self.make()
+        tui.set_input("字")
+        tui.app.render_frame()
+        tui._handle_event(Mouse("press", 0, 1, tui.app.screen.height - 1))
+        self.assertIsNone(tui.app.sel_anchor)
+        self.assertIsNone(tui._gesture)
 
     def test_dock_selection_does_not_need_scrolling(self) -> None:
         tui, _term = self.make()

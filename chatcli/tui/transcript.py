@@ -16,6 +16,15 @@
                   渲染时才折行，所以 resize 后依然正确
 - `NoticeEntry`   单行提示（导出成功、报错、中断），一行内折行
 
+## 消息之间的空行
+
+开一条新消息时，如果上一行还不是空的，就先插一个空行（见 `Transcript._needs_gap`）。
+**只对消息生效**：统计行（`  · 4.1s | …`）、`[已中断]` / `[错误]` 这些 notice 必须紧贴
+它所属的那一轮，给它们也插空行会把一轮对话拆成互不相干的段落。空行算进该条目的
+span，所以 resize 时跟着重建、也能被鼠标选区选中并复制。
+
+`[思考]` 与 `[回答]` 之间**不插空行**：它们是同一次输入的两个产物，隔开就像两段话了。
+
 ## 与 plain 模式的对应关系
 
 plain 后端把这些直接 `print` 出去；TUI 后端画在屏幕上。**同一条调用**在两种后端下
@@ -25,7 +34,7 @@ plain 后端把这些直接 `print` 出去；TUI 后端画在屏幕上。**同�
 from __future__ import annotations
 
 from .. import config, console
-from .text import RESET, wrap
+from .text import RESET, strip_ansi, wrap
 
 STREAM_CURSOR = "▍"
 
@@ -91,7 +100,8 @@ class MessageEntry(Entry):
         reasoning = "".join(self.reasoning)
         if reasoning and config.SHOW_REASONING:
             head = console.colorize("[思考] ", console.YELLOW) + console.colorize(reasoning, console.DIM)
-            return wrap(head, width) + [""] + lines
+            # 不额外插空行：思考和回答是同一次输入的两个产物，隔开就成两段话了
+            return wrap(head, width) + lines
         return lines
 
 
@@ -168,9 +178,24 @@ class Transcript:
         del self._spans[self._dirty_from :]
         for entry in self.entries[self._dirty_from :]:
             begin = len(self._lines)
+            if self._needs_gap(entry):
+                self._lines.append("")
             self._lines.extend(entry.render(width))
             self._spans.append((begin, len(self._lines)))
         self._dirty_from = len(self.entries)
+
+    def _needs_gap(self, entry: Entry) -> bool:
+        """这条条目前面要不要空一行。
+
+        只给消息留白：`你 > 问` 与 `[回答] 答` 之间、回答与下一条提问之间。notice 不前插，
+        否则统计行会和它描述的那条回答脱开。"上一行已经是空的"就不重复插——头部块本来
+        就自带一个空行，而回放文本每条回答后面已经有一个空行。
+
+        空行归入新条目的 span（而不是上一条的）：这样重建时从这条目开始删，空行跟着走。
+        """
+        if not isinstance(entry, MessageEntry) or not self._lines:
+            return False
+        return bool(strip_ansi(self._lines[-1]).strip())
 
     def height(self, width: int) -> int:
         self._ensure(width)
