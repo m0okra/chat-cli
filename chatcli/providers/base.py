@@ -50,9 +50,12 @@ class Context:
     thinking_budget: int
     thinking_level: str
     thinking_effort: str | None
-    # 关思考时的方言："omit"（不发任何思考参数）/ "effort_none"（发 reasoning_effort:"none"）。
-    # 上游不一致，取值来自 preset 的 thinking.off，适配器不该自己推断。
-    thinking_off: str = "omit"
+    # 关思考时的方言："omit"（不发任何思考参数）/ "effort_none"（发 reasoning_effort:"none"）
+    # / "unsupported"（上游强制思考，什么都不发）。真实取值来自 preset 的 thinking.off，
+    # 适配器不自己推断；这里的缺省值只是给手工构造 Context 用的，与
+    # presets.DEFAULT_THINKING_OFF 保持一致（adapters 不 import presets，所以字面量重了一份，
+    # test_providers 有一条对得上号的一致性测试）。
+    thinking_off: str = "effort_none"
 
 
 @dataclass(frozen=True)

@@ -122,6 +122,11 @@ def apply_think(state: ChatState, mode: str) -> None:
     ui.current().notice(
         f"[思考模式] {'开' if presets.thinking() else '关'}", console.CYAN
     )
+    if mode == "off" and presets.current().thinking["off"] == "unsupported":
+        ui.current().notice(
+            "[提示] 该上游强制思考，无法关闭；要更快请把本预设的 thinking.effort 调低",
+            console.YELLOW,
+        )
 
 
 def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:

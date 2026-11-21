@@ -1268,6 +1268,17 @@ class PresetCommandTests(ChatTestBase):
         self.assertFalse(records[-1]["thinking"])
         self.assertEqual(records[-1]["model_preset"], "deepseek.json")
 
+    def test_unsupported_off_style_says_so(self) -> None:
+        self.add_preset(
+            "locked.json",
+            model="locked-model",
+            thinking={"enabled": True, "effort": "high", "off": "unsupported"},
+        )
+        code, out = self.run_cli(["/preset locked.json", "/think off", "/params", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertIn("强制思考，无法关闭", out)
+        self.assertIn("思考 关（上游不支持）", out)
+
     def test_rotate_persists_only_when_a_turn_starts(self) -> None:
         self.add_preset("other.json")
         self.run_cli(["问题", "/exit"])
@@ -1337,7 +1348,7 @@ class PresetBootstrapTests(ChatTestBase):
         self.assertEqual(payload["api_key"], "")
         self.assertEqual(payload["base_url"], "")
         self.assertEqual(
-            payload["thinking"], {"enabled": True, "effort": "high", "off": "omit"}
+            payload["thinking"], {"enabled": True, "effort": "high"}
         )
         self.assertTrue((self.presets_dir / ".gitignore").is_file())
 

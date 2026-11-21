@@ -106,7 +106,8 @@ class OpenAITests(unittest.TestCase):
         self.assertEqual(on["reasoning_effort"], "high")
 
     def test_thinking_off_style_selects_the_wire_shape(self) -> None:
-        """关思考的方言由 preset 决定：DeepSeek 要显式 none，MiniMax 只能什么都不发。"""
+        """关思考的方言由 preset 决定：DeepSeek 要显式 none，llama.cpp 用 omit，
+        强制思考的上游用 unsupported（不发参数）。"""
         adapter = providers.get("openai")
         omitted = adapter.build(make_context(thinking=False, thinking_off="omit")).body
         self.assertNotIn("reasoning_effort", omitted)
@@ -114,11 +115,19 @@ class OpenAITests(unittest.TestCase):
             make_context(thinking=False, thinking_off="effort_none")
         ).body
         self.assertEqual(explicit["reasoning_effort"], "none")
+        # 上游强制思考：不发任何思考参数（真 API 对 none/disabled 会 400）
+        locked = adapter.build(make_context(thinking=False, thinking_off="unsupported")).body
+        self.assertNotIn("reasoning_effort", locked)
         # 开着时不受 off 影响
         on = adapter.build(
             make_context(thinking=True, thinking_effort="high", thinking_off="effort_none")
         ).body
         self.assertEqual(on["reasoning_effort"], "high")
+
+    def test_context_defaults_match_the_preset_default(self) -> None:
+        """Context 是手工构造时的兜底，必须与 preset 的缺省方言一致。"""
+        default = base.Context.__dataclass_fields__["thinking_off"].default
+        self.assertEqual(default, presets.DEFAULT_THINKING_OFF)
 
     def test_events(self) -> None:
         lines = [

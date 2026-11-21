@@ -8,9 +8,11 @@
 触发器，若关掉思考还带着它，`/think off` 就形同虚设。
 
 关思考时的形状由 preset 的 `thinking.off` 决定，不能写死：
-- `omit`（缺省）—— 什么都不发。MiniMax / llama.cpp 系没有等级参数就不思考；
-- `effort_none` —— 发 `reasoning_effort:"none"`。DeepSeek 官方规定思考默认开启，
-  且不认 `chat_template_kwargs.enable_thinking`，只能用这个显式关。
+- `effort_none`（缺省）—— 发 `reasoning_effort:"none"`。DeepSeek 官方规定思考默认
+  开启，且不认 `chat_template_kwargs.enable_thinking`，只能用这个显式关；
+- `omit` —— 什么都不发。llama.cpp 系 / 省略 effort 即不思考的上游；
+- `unsupported` —— 上游强制思考（MiniMax-M3.1-Flash）。线形状同 omit，
+  由 UI 负责告知关不掉。
 """
 
 from __future__ import annotations

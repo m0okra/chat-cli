@@ -33,11 +33,16 @@ THINKING_FILE_KEYS: dict[str, tuple[str, ...]] = {
     "gemini": ("level",),
     "gemini-interactions": ("level",),
 }
-# 关思考时怎么发。上游方言不一致，必须由文件声明（实测见 docs/model-presets.md）：
-#   omit        —— 什么都不发（MiniMax 系 / llama.cpp：没有等级参数就不思考）
+# 关思考时怎么发。上游方言不一致，必须由文件声明（实测与官方说明见
+# docs/model-presets.md）：
+#   omit        —— 什么都不发（llama.cpp / 省略 effort 即不思考的上游；这也是改造前的行为）
 #   effort_none —— 发 reasoning_effort:"none"（DeepSeek 官方：思考默认开启，必须显式关）
-THINKING_OFF_STYLES = frozenset({"omit", "effort_none"})
-DEFAULT_THINKING_OFF = "omit"
+#   unsupported —— 上游强制思考（MiniMax-M3.1-Flash 官方：无法关闭），线形状同 omit，
+#                  但 UI 会明确告知“关不掉”，而不是假装关掉了
+# 缺省取 effort_none：默认模板就是 openai/deepseek-flash，先让“关”真的能关；
+# 本地 llama.cpp 或“不发就不思考”的上游显式写 "off": "omit" 即可。
+THINKING_OFF_STYLES = frozenset({"omit", "effort_none", "unsupported"})
+DEFAULT_THINKING_OFF = "effort_none"
 ALL_THINKING_KEYS = frozenset(
     {"enabled", "off"}.union(*THINKING_FILE_KEYS.values())
 )
@@ -326,11 +331,13 @@ def load(arg: str) -> Preset:
 
 
 def default_payload(*, api_key: str = "", base_url: str = "") -> dict:
-    """新文件的模板：完整展开当前兜底配置，只留 api_key / base_url 待填。
+    """新文件的模板：能直接跑起来的最小完整配置，只留 api_key / base_url 待填。
 
-    思考强度只写 openai 需要的 `effort`——把 effort/budget/level 三个都写上只会
-    让人分不清哪个对当前协议有效。`off` 也写出来：它决定 `/think off` 到底发不发
-    `reasoning_effort:"none"`，换上游时经常要改。
+    不写的东西都是有缺省的，别把它当字段清单：
+    - `thinking` 只写 openai 需要的 `enabled` + `effort`（budget/level 属于别的协议）；
+    - `thinking.off` 也不写，缺省就是 effort_none，只有换成 "omit" / "unsupported" 时
+      才需要手动加（见 docs/model-presets.md）；
+    - `sampling` 只写常用六项，其余采样开关可以自己加。
     """
     return {
         "api_key": api_key,
@@ -341,7 +348,6 @@ def default_payload(*, api_key: str = "", base_url: str = "") -> dict:
         "thinking": {
             "enabled": config.DEFAULT_THINKING_ENABLED,
             "effort": config.DEFAULT_THINKING_EFFORT,
-            "off": DEFAULT_THINKING_OFF,
         },
         "sampling": dict(config.DEFAULT_SAMPLING),
     }
@@ -559,6 +565,15 @@ def strength_text(preset: Preset) -> str:
     return f"{key}={value}"
 
 
+def thinking_state_text() -> str:
+    """`/params` 用：开着就是开；关着但上游强制思考时不能只写“关”。"""
+    if _thinking:
+        return "开"
+    if _current is not None and _current.thinking.get("off") == "unsupported":
+        return "关（上游不支持）"
+    return "关"
+
+
 def summary() -> str:
     """一行摘要：预设名 · 协议 · 模型 · 思考开关。"""
     preset = current()
@@ -603,12 +618,16 @@ def print_params() -> None:
     progress = "（未落盘，下一条消息时写入会话）" if _dirty else ""
     lines = [
         console.colorize(f"预设 {preset.name} · {preset.provider} · 模型 {preset.model} · "
-                         f"思考 {'开' if _thinking else '关'}{progress}", console.CYAN)
+                         f"思考 {thinking_state_text()}{progress}", console.CYAN)
     ]
     lines.append(f"  base_url   {preset.base_url or '(空)'}")
     key_state = f"已设置（{len(preset.api_key)} 字符）" if preset.api_key else "(空)"
     lines.append(f"  api_key    {key_state}")
     lines.append(f"  max_tokens {preset.max_tokens} · 思考强度 {strength_text(preset)}")
+    if not _thinking and preset.thinking.get("off") == "unsupported":
+        lines.append(
+            console.colorize("  该上游强制思考，无法关闭；要更快请把本预设的 thinking.effort 调低", console.YELLOW)
+        )
 
     sent = providers.sampling_keys(preset.provider)
     keys = " ".join(sorted(sent)) or "（无）"

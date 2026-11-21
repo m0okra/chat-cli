@@ -44,7 +44,7 @@ preset 里只写**当前协议自己的那个键**（写别的协议的会被警
 | preset 字段 | 归属 | 下发方式 |
 |---|---|---|
 | `thinking.effort` | OpenAI | **思考开启且**非 `null` 时 `reasoning_effort` |
-| `thinking.off` | OpenAI | 关思考时：`omit` 不发 / `effort_none` 发 `"none"` |
+| `thinking.off` | OpenAI | 关思考时：`effort_none`（缺省）发 `"none"` / `omit` 不发 / `unsupported` 不发 + UI 提示 |
 | `thinking.budget` | Anthropic | `thinking: {type:"enabled", budget_tokens: N}` |
 | `thinking.level` | Gemini / Interactions | `thinkingConfig.thinkingLevel` / `generation_config.thinking_level`（小写） |
 
@@ -54,9 +54,10 @@ DeepSeek 官方文档：思考默认开启、`reasoning_effort` 未指定时默�
 
 - `thinking.enabled` 只是该文件的**初值**：启动、`/preset`、Ctrl+P 切文件时用它重置
   **会话级**运行时开关；`/think on|off` 改运行时值，并随会话存档（`setting` 记录）。
-- 关掉思考时的线形状由 `thinking.off` 决定，不能写死：`omit`（缺省，什么都不发，
-  MiniMax / llama.cpp 系）或 `effort_none`（发 `reasoning_effort:"none"`，DeepSeek 官方）。
-  两家对关思考的语法互斥，实测表见 `docs/model-presets.md`。
+- 关掉思考时的线形状由 `thinking.off` 决定，不能写死：`effort_none`（缺省，发
+  `reasoning_effort:"none"`，DeepSeek 官方）、`omit`（什么都不发，llama.cpp 系）、
+  `unsupported`（上游强制思考，线形状同 omit，由 UI 告知关不掉，如 MiniMax-M3.1-Flash）。
+  上游之间互斥，官方结论与实测表见 `docs/model-presets.md`。
 - 思考关闭时不发对应字段。
 - Anthropic 思考开启时**不发** `temperature` / `top_p` / `top_k`（协议不兼容）。
 - Gemini 4 代只认 `thinkingLevel`，`thinkingBudget` 会 400，所以不提供预算写法；

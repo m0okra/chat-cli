@@ -100,7 +100,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(preset["api_key"], "secret-key")
         self.assertEqual(preset["base_url"], "https://gw.example/v1")
         self.assertEqual(
-            preset["thinking"], {"enabled": True, "effort": "high", "off": "omit"}
+            preset["thinking"], {"enabled": True, "effort": "high"}
         )
 
         backup = self.sessions / (self.path.name + ".v1.bak")

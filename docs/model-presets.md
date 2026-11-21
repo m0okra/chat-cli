@@ -16,7 +16,7 @@
   "provider": "openai",
   "model": "deepseek-flash",
   "max_tokens": 8192,
-  "thinking": {"enabled": true, "effort": "high", "off": "omit"},
+  "thinking": {"enabled": true, "effort": "high"},
   "sampling": {
     "temperature": 1.0, "top_p": 0.95, "top_k": 20,
     "min_p": 0.0, "presence_penalty": 1.5, "repeat_penalty": 1.0
@@ -31,7 +31,7 @@
 | `provider` | | `openai` | 必须是 `openai` / `anthropic` / `gemini` / `gemini-interactions` 之一 |
 | `model` | | `deepseek-flash` | 线上协议都要求这个字段，可以是空串（由服务端决定） |
 | `max_tokens` | | `8192` | 正整数 |
-| `thinking` | | `{"enabled": true, "effort": "high", "off": "omit"}` | 见下 |
+| `thinking` | | `enabled=true` / `effort=high` / `off=effort_none` | 见下 |
 | `sampling` | | 见上的六项 | **逐键回落**：写一半合法 |
 
 "结构严格、值宽松"：未知字段 / 类型不符 / 数字写成字符串 → 加载即报错（防拼写错误），
@@ -56,19 +56,25 @@ DeepSeek 官方（api-docs.deepseek.com）：思考模式**默认开启**，`rea
 
 ### `thinking.off`：关思考的方言（必须由文件声明）
 
-同一个网关上的上游对"关思考"的语法是互斥的，实测（2026-11，同一网关）：
+上游对"关思考"的语法互斥，有的模型甚至根本关不掉（官方结论 + 实测，2026-11）：
 
-| 关思考时发出 | DeepSeek | MiniMax |
+| 关思考时发出 | DeepSeek | MiniMax-M3.1-Flash |
 |---|---|---|
-| 什么都不发（`omit`） | ❌ 仍思考（服务端默认 high） | ✅ 不思考 |
-| `reasoning_effort: "none"`（`effort_none`） | ✅ 不思考 | ❌ 反而思考 |
-| `thinking: {"type": "disabled"}` | ✅ 不思考 | ❌ 仍思考 |
+| `reasoning_effort: "none"`（`effort_none`，**缺省**） | ✅ 不思考 | ❌ 官方直接 400（`requires adaptive thinking`）；本网关吞掉错误、模型仍思考 |
+| 什么都不发（`omit`） | ❌ 仍思考（官方：默认开、默认 `high`） | ❌ 仍思考（官方：思考无法关闭） |
+| `thinking: {"type": "disabled"}` | ✅ 不思考 | ❌ 同上（官方 400） |
 
-`chat_template_kwargs.enable_thinking` 对两家**都不起作用**（只对 llama.cpp 系有效），所以它
-不是开关，真正的开关是 `off`：
-
-- `"off": "omit"`（缺省）—— MiniMax / llama.cpp 系；
-- `"off": "effort_none"` —— DeepSeek 系（官方规定思考默认开启，且不认 `enable_thinking`）。
+- **MiniMax-M3.1-Flash 是"仅思考模型"**：官方明说 thinking 不能关，只能靠 `reasoning_effort`
+  的 `low`/`medium`/`high`/`xhigh`/`max` 调深度（**缺省 `max`**）。这类预设必须写
+  `"off": "unsupported"`，让 UI 在 `/think off` 时明确告知关不掉，而不是假装关掉了。
+- `chat_template_kwargs.enable_thinking` 对以上两家都不起作用（只对 llama.cpp 系有效），
+  它不是开关，真正的开关是 `off`。
+- 缺省值取 `effort_none`：默认模板就是 `openai` / `deepseek-flash`，"关"要真的能关；
+  本地 llama.cpp 或"不发就不思考"的上游显式写 `"off": "omit"`。
+- 这个键**不在生成的 `default.json` 里**（模板只写 `enabled` + `effort`）：缺省已经是
+  `effort_none`，只有换成 `omit` 或 `unsupported` 时才需要手动加一行。
+- 不要靠错误码判断：真实 MiniMax API 会对 `none` / `disabled` 返回 400，而本网关会
+  容忍（200）但模型照样思考。
 
 ## 3. `sampling`
 
