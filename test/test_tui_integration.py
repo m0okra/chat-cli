@@ -4,8 +4,8 @@
 链路：按键 → `Editor` → `Submit` → `begin_turn`（主线程落盘）→ worker 假流 →
 `message().append()` → `finish_turn`（主线程落盘）→ 画面。
 
-这是唯一能自动化验证 `run_tui` 接线的地方；真正的终端行为靠 `_probe/tui_selftest.py`
-人工看一眼。
+这是唯一能自动化验证 `run_tui` 接线的地方；真正的终端行为（按键、鼠标上报、光标、
+剪贴板）只能开一个真终端人工看一眼。
 """
 
 from __future__ import annotations
