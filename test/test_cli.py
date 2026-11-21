@@ -371,7 +371,9 @@ class TreeNavigationTests(ChatTestBase):
         self.assertEqual(messages[2]["message"]["content"], "原始问题")
         self.assertIsNone(messages[2]["parentId"])
         self.assertEqual(self.requests[0][-1]["content"], "原始问题")
-        self.assertIsNone(self.leaves()[-1]["targetId"])
+        # 预览时 leaf 已在内存里指向父节点，发送时不用再写 leaf 记录；
+        # 新 user 的 parentId 已经记录了分叉点。
+        self.assertEqual(self.leaves(), [])
 
     def test_tree_user_input_replaces_text(self) -> None:
         self.run_cli(["原始问题", "/exit"])
@@ -382,7 +384,7 @@ class TreeNavigationTests(ChatTestBase):
         self.assertIsNone(messages[2]["parentId"])
 
     def test_tree_user_cancel_restores_leaf(self) -> None:
-        """新语义：选中 user 只预填，leaf 全程不变，所以不需要“恢复”。"""
+        """选中 user 只改内存预览，不写 leaf 记录，所以退出后文件里的 leaf 不变。"""
         self.run_cli(["第一句", "/exit"])
         before = self.leaves()
         self.run_cli(["/tree", "1", "/exit"], argv=["--continue"])
@@ -443,7 +445,8 @@ class TreeNavigationTests(ChatTestBase):
         code, out = self.run_cli(["/tree u", "1", "", "/exit"], argv=["--continue"])
         self.assertEqual(code, 0)
         self.assertIn("输入编号切换", out)
-        self.assertIn("重发", out)
+        self.assertIn("[已定位]", out)
+        self.assertNotIn("[重发]", out)
 
 
 class TreeRenderingTests(ChatTestBase):

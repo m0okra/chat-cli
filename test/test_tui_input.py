@@ -13,6 +13,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from chatcli import tree, ui  # noqa: E402
+from chatcli.sessions import Session  # noqa: E402
 from chatcli.tui.adapter import Exit, Interrupt, Submit, TuiUI  # noqa: E402
 from chatcli.tui import adapter  # noqa: E402
 from chatcli.tui.editor import Completion, Editor  # noqa: E402
@@ -741,6 +743,63 @@ class ScrollAndDockTests(unittest.TestCase):
             ui_module.set_current(previous)
         tui.app.render_frame()
         self.assertNotIn("旧会话的内容", "\n".join(term.screen_lines()))
+
+
+class TreeUserPreviewTests(unittest.TestCase):
+    """选中 user：界面预览到它的父节点，原文进输入区，且不写 leaf 记录。"""
+
+    def make_session(self) -> Session:
+        entries = [
+            {
+                "type": "message", "id": "1", "parentId": None,
+                "message": {"role": "user", "content": "第一问"},
+            },
+            {
+                "type": "message", "id": "2", "parentId": "1",
+                "message": {"role": "assistant", "content": "回答一"},
+            },
+            {
+                "type": "message", "id": "3", "parentId": "2",
+                "message": {"role": "user", "content": "第二问"},
+            },
+            {
+                "type": "message", "id": "4", "parentId": "3",
+                "message": {"role": "assistant", "content": "回答二"},
+            },
+        ]
+        session = Session(Session.create("提示词").header, entries)
+        session.leaf = "4"
+        return session
+
+    def test_user_selection_previews_parent_and_keeps_input(self) -> None:
+        term = FakeTerminal(60, 16)
+        term.start()
+        tui = TuiUI(terminal=term)
+        tui._handler = lambda _event: None
+        session = self.make_session()
+        tui.block("上一分支的残留")
+        tui.app.render_frame()
+
+        previous = ui.current()
+        ui.set_current(tui)
+        try:
+            parent = tree._apply_selection(session, "3")
+        finally:
+            ui.set_current(previous)
+        tui.app.render_frame()
+
+        self.assertEqual(parent, "2")
+        self.assertEqual(session.leaf, "2")
+        self.assertIsNone(session.path)  # preview_leaf 不落盘
+        self.assertEqual(tui.editor.text, "第二问")
+
+        transcript = "\n".join(tui.transcript.all_lines(tui.app._body_width()))
+        self.assertNotIn("上一分支的残留", transcript)
+        self.assertIn("你 > 第一问", transcript)
+        self.assertIn("[回答] 回答一", transcript)
+        self.assertNotIn("第二问", transcript)
+        self.assertNotIn("[重发]", transcript)
+        self.assertNotIn("[已定位]", transcript)
 
 
 class PanelTests(unittest.TestCase):

@@ -199,30 +199,48 @@ def tree_title(session: Session, user_only: bool = False) -> str:
     )
 
 
-def _print_switch(session: Session) -> None:
-    count, chars = context_info(session)
-    ui.current().notice(f"已切到 {node_label(session.leaf)} · 上下文 {count} 条 / {chars} 字", console.CYAN)
-    # 全屏下转录区是我们自己维护的，切分支后必须重建，否则屏幕上还留着旧分支的消息；
-    # plain 下 clear_transcript() 返回 False，保持“只打一行提示”的原行为。
+def _show_branch(session: Session, notice: str | None = None) -> None:
+    """清空并重放当前分支；plain 没有可回退的转录区，只打一行提示。
+
+    TUI 下 notice 会被 clear_transcript 一起清掉，所以这里先清再决定要不要提示，
+    避免往旧转录区里塞一行马上又消失的字。
+    """
     if ui.current().clear_transcript():
         from .transcript import print_transcript
 
         print_transcript(session)
+    elif notice:
+        ui.current().notice(notice, console.CYAN)
 
 
-def _begin_user_edit(session: Session, entry: dict) -> str | None:
-    """把这条 user 消息的原文放进输入区，返回应该分叉的父节点 id。
+def _print_switch(session: Session) -> None:
+    count, chars = context_info(session)
+    _show_branch(
+        session,
+        f"已切到 {node_label(session.leaf)} · 上下文 {count} 条 / {chars} 字",
+    )
 
-    注意：**不**在这里 `set_leaf`。选择动作本身不该改会话状态——否则取消/关闭面板就要
-    再写一条 leaf 记录回去，jsonl 里会留下“改过去又改回来”的垃圾对。分叉推迟到真正
-    发送那一刻（`main` 里的 `apply_branch`）。
+
+def _begin_user_edit(session: Session, entry: dict) -> str | None | object:
+    """把这条 user 消息的原文放进输入区，并把界面预览到它的父节点。
+
+    预览只改**内存**里的 leaf（`preview_leaf`），不写 JSONL：选择动作本身不改会话
+    文件，真正分叉要等发送；新 user 消息的 parentId 会记录分叉点。
+    TUI 下会清空并重放到父节点（正常情况就是这条 user 前面的 assistant），
+    plain 下没有可回退的转录区，只保留一行 ``[已定位]`` 提示。
     """
     parent_id = entry.get("parentId")
+    try:
+        session.preview_leaf(parent_id)
+    except SessionError as exc:
+        ui.current().notice(f"[无法定位] {exc}", console.RED)
+        return NO_BRANCH
     content = (entry.get("message") or {}).get("content") or ""
     ui.current().set_input(content)
-    ui.current().notice(
-        f"[重发] #{entry['id']} 原文已放入输入区；发送后将从 {node_label(parent_id)} 分叉",
-        console.CYAN,
+    _show_branch(
+        session,
+        f"[已定位] #{entry['id']} 原文已放入输入区；"
+        f"发送后从 {node_label(parent_id)} 分叉",
     )
     return parent_id
 

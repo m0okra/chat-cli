@@ -172,8 +172,9 @@ clear_transcript()                       # 切分支后重建
 
 - 浮层 + 上下选择；默认列全部节点，`u` 在两模式间切换；保留 `[id]` 前缀（对照 jsonl 的唯一线索）；
   选中行用 `> ` 前缀 + 反显；`●/○` 只表示"是否在活动路径上"，和光标位置是两个维度
-- **user 选中**：只把原文预填进输入区（光标在末尾），**不动 leaf**；按 Enter 发送时才
-  `set_leaf(parent)` 分叉
+- **user 选中**：原文预填进输入区（光标在末尾）；界面清空并重放到它的父节点
+  （正常就是这条 user 前面的 assistant）。父节点只通过 `preview_leaf` 写**内存**，
+  不产生 leaf 记录；按 Enter 发送时新 user 的 `parentId` 记录分叉点
 - **assistant 选中**：立即 `set_leaf(entry)` + 重建 transcript + 滚到底
 - **error / 中断 / 空回答**：保留 redirect 到父 user 的重发流程，但**行尾标注**
   `（→ 回退到父 user）`，让"选了 A 却跳到 B"可见
@@ -187,9 +188,10 @@ clear_transcript()                       # 切分支后重建
 且 jsonl 里不再出现「改过去又改回来」的两条垃圾 leaf 记录。
 
 **实际落地的形式**：`ChatState` 只剩两个字段 `pending_parent` + `branch_pending`，
-`apply_branch()` 在发送前一刻调 `set_leaf`。为什么要独立布尔：分叉到“空起点”时父节点
-就是 `None`，光看 `pending_parent` 区分不了“没有分叉”和“分叉到空起点”（`tree.NO_BRANCH`
-哨兵就是干这个的）。
+`apply_branch()` 在发送前一刻调 `set_leaf`。user 选中已经用 `preview_leaf` 把内存 leaf
+挪到父节点，所以这一步通常是 no-op；真正记录分叉的是新 user 消息的 `parentId`。
+为什么要独立布尔：分叉到“空起点”时父节点就是 `None`，光看 `pending_parent`
+区分不了“没有分叉”和“分叉到空起点”（`tree.NO_BRANCH` 哨兵就是干这个的）。
 
 **浮层怎么做到“同步调用”**：`TuiUI.choose()` 在调用线程里开一个**嵌套小循环**自己泵输入、
 自己渲染，所以 `tree.py` / `sessions.py` 里那句 `ui.choose(...)` 一行都不用改。
@@ -237,7 +239,7 @@ clear_transcript()                       # 切分支后重建
 |---|---|
 | `ChatState.pending`、`/cancel`、`你(重发) >` | 删除 |
 | `/history` | **删除**（老代码残留：当年 `/resume` 不重放历史才需要它手动看）。`print_transcript()` 保留，`announce_resumed()` 还在用 |
-| `test_tree_user_cancel_restores_leaf` | 改语义：leaf 全程不变（不再是"恢复了"） |
+| `test_tree_user_cancel_restores_leaf` | 改语义：选中 user 只做内存预览，不写 leaf 记录 |
 | `test_help` | 去掉 `/history`、`/cancel` 两行 |
 | `HistoryReplayTests` 里 4 个直接打 `/history` 的用例 | 删除 |
 | `main.py` 的 `while input()` | 换成分发到 `PlainUI` / `TuiUI` |

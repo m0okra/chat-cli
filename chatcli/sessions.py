@@ -214,6 +214,17 @@ class Session:
         self._write(entry)
         self.leaf = target_id
 
+    def preview_leaf(self, target_id: str | None) -> None:
+        """只改内存里的 leaf，不写 JSONL（`/tree` 选中 user 时预览分支用）。
+
+        选中 user 只是把界面挪到它的父节点并预填原文，真正分叉要等发送。这里不写
+        leaf 记录，避免用户看一眼就留下垃圾；发送时新 user 消息的 parentId 会记录
+        分叉，之后的 leaf 从新消息推导。
+        """
+        if target_id is not None and target_id not in self.by_id:
+            raise SessionError(f"目标节点不存在：{target_id}")
+        self.leaf = target_id
+
     # -- 读取 ----------------------------------------------------------
     def path_entries(self) -> list[dict]:
         """从当前 leaf 回溯到根，返回根→叶顺序的 entry 列表。"""
