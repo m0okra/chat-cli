@@ -8,13 +8,13 @@
 - 启动：默认新开；--continue 继续最近一次；--resume 列表选择；--session 前缀打开；
   -p 换提示词文件（只在真的新建会话时生效，恢复已有会话时提示并忽略）
 - 会话内：/tree 打开会话树（上下选择、u 只看 user、Esc 开关）；选中 user 消息会把原文
-  放进输入区，**发送时**才从它的父节点分叉
+  放进输入区，**发送时**才从它的父节点分叉；/edit 在 TUI 里直接编辑历史消息并复制新分支
 - 界面：终端是 TTY 时进全屏（自持视口、滚动条、鼠标选区、右键粘贴）；非 TTY 或 --plain
   自动降级为逐行打印的行模式（也是全部单元测试走的路）
 - /export 把当前分支的对话（正文，不含思考）导出成 exports/<会话文件主干>.md
 - 采样参数（temperature/top_p/top_k/min_p/presence_penalty/repeat_penalty）默认取
   Qwen3.5-9B 官方推荐值，可用 /params 查看、/set 现场调、/preset 换预设、/reset 还原
-- 命令：/exit /tree /export /new /clone /resume /session /system /params /set /preset /reset /think /help
+- 命令：/exit /tree /edit /export /new /clone /resume /session /system /params /set /preset /reset /think /help
 - 退出（/exit、Ctrl+C、EOF）时提示 `-s <id>`，方便下次继续本会话（未落盘则不打）
 """
 
@@ -23,7 +23,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from chatcli import api, config, console, sampling, ui
+from chatcli import api, config, console, edit, sampling, ui
 from chatcli.commands import COMMAND_HINTS, ChatState, dispatch
 from chatcli.session_info import context_info
 from chatcli.sessions import (
@@ -122,7 +122,7 @@ def print_header(session, is_new: bool) -> None:
     ui.current().notice(f"模型 {config.MODEL}  ·  {config.BASE_URL}", console.CYAN)
     # 操作提示紧跟在模型行后面，属于页面顶部的进场信息；
     # 不能放到历史回放之后，否则长会话一启动就把它压在屏幕最底下。
-    ui.current().notice("输入内容回车发送；/tree 会话树，/resume 切换会话，/help 帮助", console.CYAN)
+    ui.current().notice("输入内容回车发送；/tree 会话树，/edit 编辑历史，/resume 切换会话，/help 帮助", console.CYAN)
     if is_new:
         print_session_brief(session, True)
     else:
@@ -184,7 +184,7 @@ def run_tui(state: ChatState) -> None:
     import threading
 
     from chatcli.tui import adapter as tui_adapter
-    from chatcli.tui.adapter import Exit, Interrupt, Submit, ToggleTree
+    from chatcli.tui.adapter import Exit, Interrupt, Submit, ToggleTree, CancelEdit, EditSubmit
     from chatcli.tui.editor import Completion
     from chatcli.tui.app import StatusInfo
 
@@ -235,6 +235,39 @@ def run_tui(state: ChatState) -> None:
             if isinstance(event, Exit):
                 state.running = False
                 tui.quit()
+                return
+            if isinstance(event, CancelEdit):
+                target = state.edit_target
+                state.edit_target = None
+                if target is not None:
+                    edit.cancel_edit(state.session, target)
+                    state.pending_parent = target.previous_pending_parent
+                    state.branch_pending = target.previous_branch_pending
+                tui.restore_view()
+                return
+            if isinstance(event, EditSubmit):
+                target = state.edit_target
+                if target is None:
+                    return
+                text = edit.normalize_text(event.text)
+                if edit.is_blank(text):
+                    tui.flash("消息不能为空")
+                    return
+                if not edit.is_changed(target.content, text):
+                    tui.flash("消息未改变")
+                    return
+                try:
+                    result = edit.apply_edit(state.session, target, text)
+                except Exception as exc:
+                    tui.notice(f"[错误] {exc}", console.RED)
+                    return
+                state.edit_target = None
+                state.pending_parent = None
+                state.branch_pending = False
+                tui.end_edit()
+                tui.discard_view()
+                tui.show_branch(state.session, focus_id=result.new_entry_id)
+                tui.flash("编辑成功")
                 return
             if isinstance(event, ToggleTree):
                 # Esc = 开关会话树。走的就是 /tree 那条路（浮层在 choose() 里阻塞）

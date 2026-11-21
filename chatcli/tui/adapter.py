@@ -23,11 +23,13 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .. import console
+from ..transcript import branch_text
 from .app import App, StatusInfo
 from .editor import Completion, Editor
 from .input import InputReader, Key, Mouse, Paste, classify
 from .panel import Panel
 from .terminal import ProcessTerminal, Terminal
+from .text import wrap
 from .transcript import BlockEntry, MessageEntry, NoticeEntry, Transcript
 from . import clipboard
 
@@ -57,7 +59,31 @@ class ToggleTree:
     """Esc（既不在生成中、树也没开着）。"""
 
 
-HighLevel = Submit | Interrupt | Exit | ToggleTree
+@dataclass(frozen=True)
+class EditSubmit:
+    """编辑模式里按 Enter 提交的被改文本。"""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class CancelEdit:
+    """编辑模式里按 Esc：退出模式、清空输入，并恢复进入前的分支/画面。"""
+
+
+HighLevel = Submit | Interrupt | Exit | ToggleTree | EditSubmit | CancelEdit
+
+
+@dataclass
+class _ViewSnapshot:
+    """编辑预览前的转录区与滚动位置快照。"""
+
+    entries: list
+    top: int
+    follow: bool
+    sel_area: str
+    sel_anchor: tuple[int, int] | None
+    sel_focus: tuple[int, int] | None
 
 
 class _TuiMessage:
@@ -107,6 +133,8 @@ class TuiUI:
         self._gesture: str | None = None   # scrollbar | selection | None
         self._scroll_remainder = 0.0
         self._last_autoscroll = 0.0
+        self.edit_mode = False
+        self._saved_view: _ViewSnapshot | None = None
 
     # -- 生命周期 ------------------------------------------------------
     def start(self) -> None:
@@ -137,7 +165,7 @@ class TuiUI:
             # 窗口尺寸变了要主动重绘：Windows 没有 SIGWINCH，只能每帧问一次
             if tuple(self.terminal.size()) != (self.app.screen.width, self.app.screen.height):
                 self.app.request_render()
-            self.app.status = self.status_provider()
+            self.app.status = self._status()
             # 拖选到顶部/底部边缘时持续自动滚
             if self.app.sel_drag_edge != 0 and started - self._last_autoscroll >= 0.06:
                 self.app.tick_autoscroll()
@@ -190,6 +218,20 @@ class TuiUI:
             return
 
         name = classify(event.data)
+        if self.edit_mode:
+            if name == "esc":
+                self._leave_edit_mode()
+                handler(CancelEdit())
+                return
+            if name == "ctrl+c":
+                self.editor.clear()
+                self.app.request_render()
+                return
+            if name == "enter":
+                handler(EditSubmit(self.editor.submit_text()))
+                return
+            if name == "ctrl+d" and not self.editor.text:
+                return   # 编辑模式不退出程序；空输入时也不做事
         if name == "ctrl+c":
             if self._busy:
                 handler(Interrupt())
@@ -349,7 +391,7 @@ class TuiUI:
         self.app.request_render()
         while not panel.done and self.running:
             self._pump_input()
-            self.app.status = self.status_provider()
+            self.app.status = self._status()
             self.app.render_frame()
             time.sleep(self.app.tick_seconds)
         with self.lock:
@@ -361,6 +403,87 @@ class TuiUI:
     def set_input(self, text: str) -> None:
         self.editor.set_text(text)
         self.app.request_render()
+
+    # -- 编辑模式 ------------------------------------------------------
+    def supports_edit(self) -> bool:
+        return True
+
+    def save_view(self) -> None:
+        app = self.app
+        self._saved_view = _ViewSnapshot(
+            entries=list(self.transcript.entries),
+            top=app.top,
+            follow=app.follow,
+            sel_area=app.sel_area,
+            sel_anchor=app.sel_anchor,
+            sel_focus=app.sel_focus,
+        )
+
+    def restore_view(self) -> None:
+        snapshot = self._saved_view
+        self._saved_view = None
+        if snapshot is None:
+            self.app.request_render()
+            return
+        with self.lock:
+            self.transcript.set_entries(snapshot.entries)
+        app = self.app
+        app.top = snapshot.top
+        app.follow = snapshot.follow
+        app.sel_area = snapshot.sel_area
+        app.sel_anchor = snapshot.sel_anchor
+        app.sel_focus = snapshot.sel_focus
+        app.sel_drag_edge = 0
+        app._scrollbar_drag = False
+        app.request_render()
+
+    def discard_view(self) -> None:
+        self._saved_view = None
+
+    def show_branch(self, session, focus_id: str | None = None) -> None:
+        """清空并重放分支；focus_id 的消息尽量出现在转录区顶部。"""
+        built = branch_text(session, focus_id=focus_id)
+        with self.lock:
+            self.transcript.clear()
+            if built is not None:
+                self.transcript.add(BlockEntry(built[0]))
+        self.app.clear_selection()
+        if built is None:
+            self.notice("[历史] 当前分支还没有消息", console.CYAN)
+        elif focus_id is None or built[1] is None:
+            self.app.scroll_to_bottom()
+        else:
+            text, focus_line = built
+            width = max(1, self.app._body_width())
+            offset = sum(
+                len(wrap(line, width)) for line in text.split("\n")[:focus_line]
+            )
+            self.app.scroll_to_line(offset)
+        self.app.request_render()
+
+    def begin_edit(self, text: str) -> None:
+        self.edit_mode = True
+        self.editor.set_text(text)
+        self.editor.set_editing(True)
+        self.editor.set_completion_enabled(False)
+        self.app.request_render()
+
+    def _leave_edit_mode(self) -> None:
+        self.edit_mode = False
+        self.editor.set_editing(False)
+        self.editor.set_completion_enabled(True)
+        self.editor.clear()
+        self.app.request_render()
+
+    def end_edit(self) -> None:
+        self._leave_edit_mode()
+
+    def _status(self) -> StatusInfo:
+        status = self.status_provider()
+        if self.edit_mode:
+            # 不能原地改 status_provider 返回的对象：测试里它可能被复用
+            status = StatusInfo(left=status.left, middle=status.middle, right="编辑模式")
+        return status
 
     def consume_prefill(self) -> str | None:
         # TUI 下预填就是真的写在编辑器里；主循环下一次拿到的输入已经带着它

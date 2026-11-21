@@ -9,6 +9,7 @@ import unicodedata
 
 DIM = "\033[2m"
 CYAN = "\033[36m"
+BRIGHT_BLUE = "\033[94m"
 GREEN = "\033[32m"
 YELLOW = "\033[33m"
 RED = "\033[31m"

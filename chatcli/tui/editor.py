@@ -56,6 +56,8 @@ class Editor:
         self._scroll = 0
         self.max_visible = 6
         self._last_cursor = (0, 0)
+        self.editing = False
+        self.completion_enabled = True
 
     # -- 文本 ----------------------------------------------------------
     @property
@@ -75,6 +77,17 @@ class Editor:
         self.col = 0
         self._completing = False
 
+    def set_editing(self, editing: bool) -> None:
+        """编辑模式只影响边框颜色，不改写内容；提交/取消由上层决定。"""
+        self.editing = editing
+
+    def set_completion_enabled(self, enabled: bool) -> None:
+        """编辑模式下关掉 `/` 补全，避免 Tab 把正在改的正文替换掉。"""
+        self.completion_enabled = enabled
+        if not enabled:
+            self._completing = False
+            self._complete_prefix = None
+
     def submit_text(self) -> str:
         """取出并展开粘贴标记后的完整文本。"""
         text = self.text
@@ -88,6 +101,9 @@ class Editor:
     def handle(self, data: str) -> str | None:
         """返回 "submit" / "changed" / None（未处理，交给上层）。"""
         name = classify(data)
+
+        if name in {"tab", "shift+tab"} and not self.completion_enabled:
+            return None
 
         if name == "text":
             self._insert(data)
@@ -114,6 +130,7 @@ class Editor:
             "ctrl+u": self._delete_to_start,
             "ctrl+k": self._delete_to_end,
             "ctrl+w": self._delete_word_back,
+            "ctrl+d": self._delete_forward,
             "tab": self._complete,
             "shift+tab": self._complete_back,
         }.get(name)
@@ -285,6 +302,8 @@ class Editor:
 
     # -- 补全 ----------------------------------------------------------
     def _candidates(self) -> list[Completion]:
+        if not self.completion_enabled:
+            return []
         line = self.lines[self.row]
         # 补全循环期间用最初的前缀筛选，否则第一次补全后候选就只剩它自己了
         prefix = self._complete_prefix if self._completing and self._complete_prefix is not None else line
@@ -396,12 +415,17 @@ class Editor:
         return out
 
     def _border(self, width: int, arrow: str, hidden: int) -> str:
+        width = max(1, width)
         if hidden <= 0:
-            return "─" * max(1, width)
+            text = "─" * width
+            return f"{console.BRIGHT_BLUE}{text}{console.RESET}" if self.editing else text
         label = f" {arrow} {hidden} more "
         label_width = visible_width(label)
         if label_width >= width:
-            return "─" * max(1, width)
+            text = "─" * width
+            return f"{console.BRIGHT_BLUE}{text}{console.RESET}" if self.editing else text
+        if self.editing:
+            return f"{console.BRIGHT_BLUE}{label}{'─' * (width - label_width)}{console.RESET}"
         return console.colorize(label, console.CYAN) + "─" * (width - label_width)
 
     def _with_cursor(self, text: str, column: int) -> str:

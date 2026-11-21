@@ -2,8 +2,8 @@
 """会话内的命令分发：把 REPL 读到的 `/命令 参数` 变成对 ChatState 的操作。
 
 `ChatState` 存在的唯一理由：`/new` `/clone` `/resume` 要换掉当前会话，`/tree` 要产出待
-重发的 pending 内容，这两个可变状态必须跨越「循环」与「分发」两处，塞进对象比
-`global` 或元组往返干净。
+重发的 pending 内容，`/edit` 要在两次按键事件（Enter 提交 / Esc 取消）之间记住编辑目标，
+这些可变状态必须跨越「循环」与「分发」两处，塞进对象比 `global` 或元组往返干净。
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from . import config, console, sampling, ui
+from .edit import EditTarget, begin_edit
 from .export import write_branch_markdown
 from .sessions import Session, SessionError, pick_session
 from .transcript import announce_resumed, print_session_info
@@ -19,6 +20,7 @@ from .tree import NO_BRANCH, handle_tree
 HELP_TEXT = """\
 /exit            退出
 /tree [u]        会话树：↑↓ 选择、Enter 确认、u 只看 user、Esc 关闭（也可 /tree <编号> 直接跳）
+/edit [编号]     编辑历史消息（仅全屏 TUI）：选中后改完 Enter 提交，Esc 取消
 /export          把当前分支的对话导出成 md（正文，不含思考）
 /new             新开一个会话（当前会话保留，可 /resume 找回）
 /clone           把当前分支复制成新会话（原会话保留）
@@ -40,6 +42,7 @@ HELP_TEXT = """\
 COMMAND_HINTS: list[tuple[str, str]] = [
     ("/exit", "退出"),
     ("/tree", "会话树：上下选择、u 只看 user、Esc 关闭"),
+    ("/edit", "编辑历史消息（仅 TUI）"),
     ("/export", "导出当前分支为 md"),
     ("/new", "新开会话"),
     ("/clone", "复制当前分支为新会话"),
@@ -65,11 +68,15 @@ class ChatState:
 
     为什么需要一个独立布尔：分叉到“空起点”时父节点就是 `None`，光看 `pending_parent`
     区分不了“没有分叉”和“分叉到空起点”。
+
+    `edit_target` 只在 `/edit` 进入预览后、提交或取消之前有值；它带着恢复所需的旧 leaf
+    与旧 pending 状态，所以 `main` 收到 Esc/Enter 时不需要再去推算该回哪里。
     """
 
     session: Session
     pending_parent: str | None = None
     branch_pending: bool = False
+    edit_target: EditTarget | None = None
     running: bool = True
 
 
@@ -93,6 +100,7 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         # 换会话必须把待分叉点一并清掉：旧会话的节点 id 在新会话里可能根本不存在
         state.pending_parent = None
         state.branch_pending = False
+        state.edit_target = None
         ui.current().clear_transcript()
         ui.current().notice(
             f"[新会话] {new_session.id}（尚未保存） · 预设 {sampling.current_preset()} · "
@@ -116,6 +124,7 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         state.session = cloned
         state.pending_parent = None
         state.branch_pending = False
+        state.edit_target = None
         ui.current().clear_transcript()
         name = cloned.path.name if cloned.path else "未保存"
         ui.current().notice(
@@ -130,6 +139,7 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         state.session = picked
         state.pending_parent = None
         state.branch_pending = False
+        state.edit_target = None
         ui.current().clear_transcript()
         announce_resumed(state.session)
         return state
@@ -183,6 +193,16 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
 
     if cmd == "/think":
         sampling.apply_think(arg)
+        return state
+
+    if cmd == "/edit":
+        target = begin_edit(state.session, arg)
+        if target is not None:
+            target.previous_pending_parent = state.pending_parent
+            target.previous_branch_pending = state.branch_pending
+            state.edit_target = target
+            state.pending_parent = None
+            state.branch_pending = False
         return state
 
     if cmd == "/tree":

@@ -157,6 +157,15 @@ class App:
         self.top = 0
         self.request_render()
 
+    def scroll_to_line(self, line: int) -> None:
+        """把第 line 行顶到转录区顶部（靠近末尾时自动夹到底部）。"""
+        total = self.transcript.height(self._body_width())
+        visible = self._transcript_height()
+        max_top = max(0, total - visible)
+        self.top = max(0, min(max_top, line))
+        self.follow = self.top >= max_top
+        self.request_render()
+
     def scroll_page(self, direction: int) -> None:
         """整页滚动，留 2 行重叠，方便接着读。"""
         page = max(1, self._transcript_height() - 2)

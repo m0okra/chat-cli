@@ -171,6 +171,14 @@ class Transcript:
         self._spans = []
         self._dirty_from = 0
 
+    def set_entries(self, entries: list[Entry]) -> None:
+        """整块替换条目（编辑模式 Esc 恢复快照用）。重建缓存，不改条目自身缓存。"""
+        self.entries = list(entries)
+        self._lines = []
+        self._spans = []
+        self._width = None
+        self._dirty_from = 0
+
     # -- 读取 ----------------------------------------------------------
     def _ensure(self, width: int) -> None:
         if self._width != width:

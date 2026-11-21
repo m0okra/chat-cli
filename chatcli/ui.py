@@ -23,9 +23,12 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Sequence
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from . import console, render
+
+if TYPE_CHECKING:
+    from .sessions import Session
 
 
 @runtime_checkable
@@ -41,7 +44,11 @@ class MessageHandle(Protocol):
 
 @runtime_checkable
 class UI(Protocol):
-    """命令层能用的全部界面能力。故意只有七个方法。"""
+    """命令层能用的全部界面能力。
+
+    编辑模式那六个方法只在 TUI 里有真实实现；`PlainUI` 全部返回“不支持/空操作”，
+    因为行模式的转录区就是已经滚过的 stdout，既清不掉也做不了亮蓝边框。
+    """
 
     def message(self, role: str, text: str = "") -> MessageHandle:
         """开一条消息。role 取 "user" / "assistant"。"""
@@ -51,6 +58,9 @@ class UI(Protocol):
 
     def notice(self, text: str, color: str = console.DIM) -> None:
         """追加一行提示（导出成功、报错、中断……）。"""
+
+    def flash(self, text: str) -> None:
+        """在状态行右侧短暂显示一条反馈（plain 下退化为 notice）。"""
 
     def choose(
         self,
@@ -86,6 +96,29 @@ class UI(Protocol):
 
     def request_exit(self, text: str) -> None:
         """请求退出程序，`text` 是给 `choose()` 的默认动作之类的一次性说明。"""
+
+    # -- 编辑模式（仅 TUI 有真实实现） --------------------------------
+
+    def supports_edit(self) -> bool:
+        """当前后端是否支持 `/edit` 的编辑模式。"""
+
+    def save_view(self) -> None:
+        """进入编辑前保存当前转录区与滚动位置（Esc 恢复用）。"""
+
+    def restore_view(self) -> None:
+        """恢复 `save_view()` 保存的画面。"""
+
+    def discard_view(self) -> None:
+        """编辑成功，丢弃保存的画面。"""
+
+    def show_branch(self, session: "Session", focus_id: str | None = None) -> None:
+        """清空并重放当前分支；`focus_id` 的消息会尽量滚到转录区顶部。"""
+
+    def begin_edit(self, text: str) -> None:
+        """进入编辑模式：预填文本、亮蓝边框、状态行常驻「编辑模式」。"""
+
+    def end_edit(self) -> None:
+        """退出编辑模式并清空输入框。"""
 
 
 # ---------------------------------------------------------------- plain 后端
@@ -173,6 +206,9 @@ class PlainUI:
     def notice(self, text: str, color: str = console.DIM) -> None:
         print(console.colorize(text, color))
 
+    def flash(self, text: str) -> None:
+        self.notice(text, console.CYAN)
+
     # -- 交互 ----------------------------------------------------------
     def choose(
         self,
@@ -222,6 +258,30 @@ class PlainUI:
 
     def request_exit(self, text: str) -> None:
         self.notice(text, console.CYAN)
+
+    # -- 编辑模式：plain 不支持 ----------------------------------------
+    def supports_edit(self) -> bool:
+        return False
+
+    def save_view(self) -> None:
+        pass
+
+    def restore_view(self) -> None:
+        pass
+
+    def discard_view(self) -> None:
+        pass
+
+    def show_branch(self, session: "Session", focus_id: str | None = None) -> None:
+        from .transcript import print_transcript
+
+        print_transcript(session)
+
+    def begin_edit(self, text: str) -> None:
+        pass
+
+    def end_edit(self) -> None:
+        pass
 
 
 # ---------------------------------------------------------------- 当前后端

@@ -79,6 +79,7 @@ class RunTuiIntegrationTests(unittest.TestCase):
         )
         self.frames = 0
         self._captured: list[str] = []
+        self.tui = None
 
     def tearDown(self) -> None:
         config.SESSIONS_DIR, config.EXPORTS_DIR, config.SYSTEM_PROMPT_FILE, api.stream_chat, preset = self._saved
@@ -94,6 +95,7 @@ class RunTuiIntegrationTests(unittest.TestCase):
                 kwargs.pop("commands", None)
                 kwargs.pop("status_provider", None)
                 super().__init__(terminal=term)
+                test.tui = self
 
             def start(self) -> None:  # 不碰真 stdin
                 self.terminal.start()
@@ -110,6 +112,7 @@ class RunTuiIntegrationTests(unittest.TestCase):
                     self.app.status = self.status_provider()
                     self.app.render_frame()
                     test.frames += 1
+                    time.sleep(0.002)   # 给 worker 线程一点时间，否则忙态判断会随机器而变
                     if not self.running:
                         break
                 self.running = False
@@ -208,6 +211,80 @@ class RunTuiIntegrationTests(unittest.TestCase):
         written = "".join(self.term.raw_writes)
         self.assertIn("会话树", written)
         self.assertIn("空起点", written)
+
+    def test_edit_command_copies_a_new_branch(self) -> None:
+        """`/edit <id>` 改完回车：新节点带 edited 标记，旧节点保留，leaf 挪到新节点。"""
+        script = [[Key(char)] for char in "你好"] + [[Key("\r")]]
+        script += [[] for _ in range(20)]
+        script += [[Key(char)] for char in "/edit 2"] + [[Key("\r")]]
+        script += [[] for _ in range(4)]
+        script += [[Key("补")]] + [[Key("\r")]]
+        script += [[] for _ in range(60)]
+        self.reader.script = script
+
+        state = ChatState(Session.create("自检提示词"))
+        with self._patch():
+            entry.run_tui(state)
+
+        files = list((config.SESSIONS_DIR).glob("*.jsonl"))
+        self.assertEqual(len(files), 1)
+        loaded = load_session(files[0])
+        messages = [e for e in loaded.entries if e.get("type") == "message"]
+        self.assertEqual(
+            [(m["id"], m["message"]["content"]) for m in messages],
+            [("1", "你好"), ("2", "假回答正文"), ("3", "假回答正文\u8865")],
+        )
+        edited = messages[-1]["message"]
+        self.assertTrue(edited.get("edited"))
+        self.assertEqual(edited.get("edited_from"), "2")
+        self.assertEqual(messages[-1]["parentId"], "1")
+        self.assertEqual(loaded.leaf, "3")
+
+        screen = "\n".join(self.term.screen_lines())
+        self.assertIn("假回答正文", screen)
+
+    def test_edit_unchanged_keeps_session_untouched(self) -> None:
+        """内容没变（只多了回车）：不写任何记录，继续留在编辑模式。"""
+        script = [[Key(char)] for char in "你好"] + [[Key("\r")]]
+        script += [[] for _ in range(20)]
+        script += [[Key(char)] for char in "/edit 2"] + [[Key("\r")]]
+        script += [[] for _ in range(4)] + [[Key("\r")]]
+        script += [[] for _ in range(60)]
+        self.reader.script = script
+
+        state = ChatState(Session.create("自检提示词"))
+        with self._patch():
+            entry.run_tui(state)
+
+        loaded = load_session(list((config.SESSIONS_DIR).glob("*.jsonl"))[0])
+        messages = [e for e in loaded.entries if e.get("type") == "message"]
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(loaded.leaf, "2")
+
+    def test_edit_panel_selects_node_and_esc_restores(self) -> None:
+        """/edit 无参数时走树面板：选到 user 节点后进编辑模式，Esc 取消不写盘。"""
+        script = [[Key(char)] for char in "你好"] + [[Key("\r")]]
+        script += [[] for _ in range(20)]
+        script += [[Key(char)] for char in "/edit"] + [[Key("\r")]]
+        script += [[] for _ in range(2)]
+        script += [[Key("\x1b[B")]]    # [0] 空起点 → [1] user
+        script += [[Key("\r")]]        # 确认选择
+        script += [[] for _ in range(3)]
+        script += [[Key("\x1b")]]      # 退出编辑模式
+        script += [[] for _ in range(40)]
+        self.reader.script = script
+
+        state = ChatState(Session.create("自检提示词"))
+        with self._patch():
+            entry.run_tui(state)
+
+        self.assertIn("编辑消息", "".join(self.term.raw_writes))
+        self.assertFalse(self.tui.edit_mode)
+        self.assertEqual(self.tui.editor.text, "")
+        loaded = load_session(list((config.SESSIONS_DIR).glob("*.jsonl"))[0])
+        messages = [e for e in loaded.entries if e.get("type") == "message"]
+        self.assertEqual(len(messages), 2)
+        self.assertEqual(messages[0]["message"]["content"], "你好")
 
 
 if __name__ == "__main__":

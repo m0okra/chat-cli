@@ -14,7 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import main as entry  # noqa: E402
-from chatcli import tree, ui  # noqa: E402
+from chatcli import console, tree, ui  # noqa: E402
 from chatcli.sessions import Session  # noqa: E402
 from chatcli.tui.adapter import Exit, Interrupt, Submit, TuiUI  # noqa: E402
 from chatcli.tui import adapter  # noqa: E402
@@ -245,6 +245,32 @@ class EditorTests(unittest.TestCase):
         lines = editor.render(20)
         # 光标在最后一行，所以只有上方有隐藏行
         self.assertIn("↑", lines[0])
+
+    def test_ctrl_d_deletes_forward(self) -> None:
+        editor = self.make("abc")
+        editor.col = 1
+        editor.handle("\x04")
+        self.assertEqual(editor.text, "ac")
+
+    def test_editing_border_is_bright_blue(self) -> None:
+        editor = self.make("原文本")
+        editor.set_editing(True)
+        lines = editor.render(20)
+        for line in (lines[0], lines[-1]):
+            self.assertTrue(line.startswith(console.BRIGHT_BLUE), repr(line))
+            self.assertTrue(line.endswith(console.RESET), repr(line))
+        editor.set_editing(False)
+        self.assertEqual(set(editor.render(20)[0]), {"─"})
+
+    def test_completion_can_be_disabled_for_edit_mode(self) -> None:
+        editor = self.make()
+        editor.set_completion_enabled(False)
+        self.type_text(editor, "/h")
+        self.assertIsNone(editor.handle("\t"))
+        self.assertEqual(editor.text, "/h")
+        editor.set_completion_enabled(True)
+        editor.handle("\t")
+        self.assertEqual(editor.text, "/help")
 
 
 class AdapterTests(unittest.TestCase):

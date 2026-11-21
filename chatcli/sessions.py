@@ -10,6 +10,10 @@
 模型名不存：它由硬编码 + 环境变量决定，属于进程级配置，不从会话恢复。
 
 `config.SESSIONS_DIR` / `config.SESSION_VERSION` 一律按属性访问，别拷贝成局部名。
+
+写盘只有两个入口：逐条 `append_*` / `set_leaf`，和 `fork_with_edit()`（`/edit` 用）。
+后者也是一次纯 append：编辑后的新节点 + 整棵后代子树的副本 + 一条 leaf 记录，
+旧记录一个字节都不动。
 """
 
 from __future__ import annotations
@@ -56,6 +60,11 @@ def sha256(text: str) -> str:
 
 def node_label(node_id: str | None) -> str:
     return f"#{node_id}" if node_id is not None else "空起点"
+
+
+def _entry_seq(entry: dict) -> int:
+    entry_id = str(entry.get("id", ""))
+    return int(entry_id) if entry_id.isdigit() else 0
 
 
 # ---------------------------------------------------------------- Session
@@ -179,6 +188,28 @@ class Session:
         self.entries.append(entry)
         self.by_id[entry["id"]] = entry
 
+    def _write_many(self, new_entries: list[dict]) -> None:
+        """一次追加多条记录（编辑分叉用）。
+
+        先全部写进文件，成功后才更新内存里的 entries/by_id —— 中途写失败时内存不会
+        出现半截分支。文件层面仍不是事务：OS 写失败可能留下部分行，但这是保留
+        append-only 格式的代价，和现有的逐条追加一致。
+        """
+        if not new_entries:
+            return
+        self.ensure_file()
+        assert self.path is not None
+        try:
+            with open(self.path, "a", encoding="utf-8", newline="\n") as fh:
+                for entry in new_entries:
+                    fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                fh.flush()
+        except OSError as exc:
+            raise SessionError(f"写入会话失败 {self.path}：{exc}") from exc
+        for entry in new_entries:
+            self.entries.append(entry)
+            self.by_id[entry["id"]] = entry
+
     def _persist_all(self) -> None:
         """整份会话一次落盘：header + 全部 entries（克隆用，与逐条 append 并列）。"""
         path = self._allocate_path()
@@ -224,6 +255,92 @@ class Session:
         if target_id is not None and target_id not in self.by_id:
             raise SessionError(f"目标节点不存在：{target_id}")
         self.leaf = target_id
+
+    # -- 编辑分叉 ------------------------------------------------------
+    def _children_map(self) -> dict[str, list[dict]]:
+        """只按 message/error 建父子表；leaf 记录不是树节点，不参与复制。"""
+        children: dict[str, list[dict]] = {}
+        for entry in self.entries:
+            if entry.get("type") not in {"message", "error"}:
+                continue
+            parent_id = entry.get("parentId")
+            if isinstance(parent_id, str) and parent_id:
+                children.setdefault(parent_id, []).append(entry)
+        for kids in children.values():
+            kids.sort(key=_entry_seq)
+        return children
+
+    def _descendants(self, entry_id: str) -> list[dict]:
+        """返回 entry_id 的全部后代（含所有分支），按原始 id 升序。
+
+        按 id 升序保证父节点总在子节点之前：本程序的 entry 永远是先写父再写子，
+        克隆会话也保持这个顺序。这样重映射 parentId 时不需要额外的拓扑排序。
+        """
+        children = self._children_map()
+        found: list[dict] = []
+        stack = [entry_id]
+        seen: set[str] = {entry_id}
+        while stack:
+            current = stack.pop()
+            for child in children.get(current, []):
+                child_id = child.get("id")
+                if not isinstance(child_id, str) or child_id in seen:
+                    continue
+                seen.add(child_id)
+                found.append(child)
+                stack.append(child_id)
+        found.sort(key=_entry_seq)
+        return found
+
+    def fork_with_edit(
+        self, entry_id: str, content: str, tail_id: str
+    ) -> tuple[dict, str]:
+        """编辑一条消息并把它的整个后代子树复制到新分支。
+
+        - 新节点 N' 与原节点共享祖先（parentId 不变），并标记 edited/edited_from；
+        - assistant 的 reasoning 保留，其余生成元数据不复制；
+        - 后代按原始 id 升序复制，只重映射 id/parentId，timestamp 等字段原样保留；
+        - 新 leaf 取 tail_id 对应的克隆（调用方保证 tail_id 在子树内）。
+
+        返回 (新节点, 新 leaf id)。所有记录一次写入，成功后内存状态才更新。
+        """
+        original = self.by_id.get(entry_id)
+        if original is None or original.get("type") != "message":
+            raise SessionError(f"只能编辑消息节点：#{entry_id}")
+        message = original.get("message") or {}
+        role = message.get("role")
+        if role not in {"user", "assistant"}:
+            raise SessionError(f"#{entry_id} 不是 user/assistant 消息")
+
+        edited_message: dict = {
+            "role": role,
+            "content": content,
+            "edited": True,
+            "edited_from": entry_id,
+        }
+        if role == "assistant" and message.get("reasoning"):
+            edited_message["reasoning"] = message["reasoning"]
+        new_entry = self._new_entry(
+            "message", parentId=original.get("parentId"), message=edited_message
+        )
+
+        mapping: dict[str, str] = {entry_id: new_entry["id"]}
+        clones: list[dict] = []
+        for child in self._descendants(entry_id):
+            child_id = child["id"]
+            clone = copy.deepcopy(child)
+            clone["id"] = str(self.next_seq)
+            self.next_seq += 1
+            old_parent = child.get("parentId")
+            clone["parentId"] = mapping.get(old_parent, new_entry["id"])
+            mapping[child_id] = clone["id"]
+            clones.append(clone)
+
+        new_leaf = mapping.get(tail_id, new_entry["id"])
+        leaf_entry = self._new_entry("leaf", parentId=self.leaf, targetId=new_leaf)
+        self._write_many([new_entry, *clones, leaf_entry])
+        self.leaf = new_leaf
+        return new_entry, new_leaf
 
     # -- 读取 ----------------------------------------------------------
     def path_entries(self) -> list[dict]:

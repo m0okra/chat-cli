@@ -86,7 +86,9 @@ main.py ── 分发 /命令 ──► ui.py (UI Protocol)
 把「刚说出口的话」和「正要打的字」隔开；放最底下一行则整块退成页脚。
 
 状态行内容：左 `模型 · 思考开/关`／中 `上下文 12 条 / 3.4k 字 · 分支 3`／
-右 `生成中…` / 3 秒 flash（`已复制 128 字`）。窄屏时按 左→中→右 顺序丢弃。
+右 `生成中…` / 3 秒 flash（`已复制 128 字`）；编辑模式下右侧**常驻** `编辑模式`，
+提交结果（`编辑成功` / `消息未改变` / `消息不能为空`）用同一个 3 秒 flash 覆盖它。
+窄屏时按 左→中→右 顺序丢弃。
 
 **只有左+中走 DIM**（`\x1b[2m`），右侧那格保持默认亮度：右格是整行里唯一会变的
 （生成中/flash），压暗它等于把反馈藏起来；左+中是常量，压暗才让整行退到背景里。
@@ -116,10 +118,10 @@ Block 与 notice 不做合并。
 
 | 键 | 行为 |
 |---|---|
-| **Esc** | ① 树开着→关树 ② 生成中→中断本轮 ③ 否则→开树 |
-| **Ctrl+C** | ① 生成中→中断 ② 输入框有内容→清空 ③ 空→立即退出（+ resume hint） |
-| **Ctrl+D** | 输入空→退出；有内容→前向删除 |
-| **Enter** | 发送（树开着时=确认选择） |
+| **Esc** | ① 树开着→关树 ② 编辑模式→退出编辑并恢复进入前的分支/画面 ③ 生成中→中断本轮 ④ 否则→开树 |
+| **Ctrl+C** | ① 编辑模式→清空输入框（留在编辑模式） ② 生成中→中断 ③ 输入框有内容→清空 ④ 空→立即退出（+ resume hint） |
+| **Ctrl+D** | 编辑模式→前向删除（永不退出）；普通模式输入空→退出，有内容→前向删除 |
+| **Enter** | 发送（树开着时=确认选择；编辑模式=提交编辑） |
 | **Ctrl+J / Alt+Enter** | 换行 |
 | **Ctrl+End** | 滚到底并恢复 follow |
 | PgUp / PgDn / Ctrl+Home | 滚动 |
@@ -128,7 +130,6 @@ Block 与 notice 不做合并。
 
 `Esc` 用「优先级阶梯」而不是「看状态猜」，保证任何时刻按 Esc 的结果唯一。
 代价：**生成中不能开树**（要开先 Ctrl+C 掐掉）。
-
 ---
 
 ## 4. 数据模型与双后端
@@ -147,9 +148,15 @@ Notice(text, color)              单行提示
 message(role, text) -> handle            # handle.append(chunk) 流式更新
 block(text)                              # /help /params /system /export 结果
 notice(text, color=DIM)                  # [已导出] / 报错 / 中断提示
+flash(text)                              # 状态行右侧 3 秒反馈（plain 退化为 notice）
 choose(title, rows) -> int | None        # /tree、/resume
 set_input(text)                          # /tree 预填
 clear_transcript()                       # 切分支后重建
+# 编辑模式（只有 TUI 实现）
+supports_edit() -> bool
+save_view() / restore_view() / discard_view()   # Esc 恢复画面
+show_branch(session, focus_id=None)             # 清空重放并把某条消息滚到顶部
+begin_edit(text) / end_edit()                   # 亮蓝边框 + 常驻状态提示
 ```
 
 **plain 后端的等价规则**（关键）：`set_input` 只记录，下一轮 `input()` 拿到空字符串就用记录值、
@@ -196,6 +203,47 @@ clear_transcript()                       # 切分支后重建
 **浮层怎么做到“同步调用”**：`TuiUI.choose()` 在调用线程里开一个**嵌套小循环**自己泵输入、
 自己渲染，所以 `tree.py` / `sessions.py` 里那句 `ui.choose(...)` 一行都不用改。
 面板画在屏幕缓冲上（不参与四段布局），关掉后底下的内容原样不动。
+
+---
+
+## 5.1 `/edit` 规格
+
+目标：改一条历史消息，**不改写原记录**，而是复制出一条新分支，旧线随时能从 `/tree` 找回。
+
+**选择**：`/edit` 开 `/tree` 同一张完整树面板（含 `[0]` 与 error 行），`/edit <id>` 直接定位。
+只有 `type=message` 且角色是 user/assistant 的节点可编辑；`[0]`、error 行提示不可编辑并重开面板。
+中断/空回答的 assistant 可编辑（改完就是普通 assistant 节点）。不做 `u` 只看 user 的开关。
+
+**预览**（不写 JSONL）：选出节点 N 后按下面的规则定末端 T，`preview_leaf(T)`，清空并重放到 T，
+把 N 的第一行顶到转录区顶部，N 的 `content` 预填进输入框（assistant 只填正文，`reasoning` 不进输入框）。
+Esc 时只把内存 leaf 挪回进入前的值，并把快照里的条目/滚动位置粘贴回去——文件从来没动过。
+
+**末端 T 的选法**：当前 `leaf` 在 N 的子树里 → T = 当前 `leaf`；否则 T = N 子树里原始 id 最大的叶子；
+N 没有后代 → T = N。这样“编辑不在当前线上的节点”也有唯一答案。
+
+**落盘**（`Session.fork_with_edit()`）：
+
+- N' 与 N **共享祖先**（`parentId` 不变），正文是新文本，带 `edited: true` + `edited_from: 原 id`；
+- assistant 保留原 `reasoning`，其余生成元数据（`timings/usage/stop/model/sampling/status`）**不复制**
+  ——旧统计冒充手工文本比缺字段更误导；
+- N 的**整个后代子树**（message/error，不含 leaf 记录）被复制，只重映射 `id`/`parentId`，
+  `timestamp` 等字段原样保留；新 id 沿用全局递增序列；
+- 新 `leaf` = T 的克隆；`leaf` 记录一条指向它，旧记录与旧子树完全不动；
+- 多条记录一次追加写入，写完才更新内存，避免界面看到半截分支。
+
+**提交与反馈**：输入严格逐字符比较（只统一 `\r\n` → `\n`）。
+空白 → flash `消息不能为空`；没变 → flash `消息未改变`；两者都留在编辑模式、保留输入。
+变了 → 退出编辑模式、清空输入、丢弃快照、重放到新分支并把 N' 的 `[回答]` 行（assistant）/
+`你 >` 行（user）顶到转录区顶部，flash `编辑成功`。`/tree` 的待分叉点同时清掉。
+
+**视觉**：输入区上下边框整条 `\x1b[94m`（含 `↑ N more` 标签），正文与光标样式不变；
+状态行右侧常驻 `编辑模式`。
+
+**键位**：Enter 提交（不发送新消息，`/` 开头也当普通文本），Esc 退出并清空，Ctrl+C 清除，
+Ctrl+D 不退出程序；`/` 命令 Tab 补全在编辑模式下关闭，其余编辑器键、粘贴、滚动、
+鼠标选区与复制全部照旧。
+
+**plain 模式**：`/edit` 只提示 `/edit 仅在全屏 TUI 下可用`，不开面板、不碰会话。
 
 ---
 
@@ -327,15 +375,18 @@ Kitty 协议协商 · OSC 52 兜底 · 跨会话输入历史持久化 · 顶部�
 | `chatcli/tui/app.py` | 456 | 四段布局 + 帧渲染 + 滚动/滚动条/选区 |
 | `chatcli/tui/clipboard.py` | 129 | Windows 剪贴板（ctypes） |
 | `chatcli/tui/adapter.py` | 381 | `TuiUI` + 帧循环 + 阻塞式 `choose()` |
+| `chatcli/edit.py` | 222 | `/edit` 的选择/预览/变更判定 + `Session.fork_with_edit()` |
 
 测试：`test_tui.py`（宽度/假终端/差分）、`test_tui_app.py`（画面黄金断言）、
-`test_tui_input.py`（输入解析/编辑器/浮层/选区）、`test_tui_integration.py`（`run_tui` 端到端）。
+`test_tui_input.py`（输入解析/编辑器/浮层/选区）、`test_tui_integration.py`（`run_tui` 端到端）、
+`test_edit.py`（子树复制/叶子规则/编辑模式按键与画面）。
 
 ### 改动的存量模块
 
-`main.py`（双路径 + `--plain` + `apply_branch`）、`chatcli/api.py`（取消信号）、
-`chatcli/commands.py`（去 `pending`、删 `/history` `/cancel`）、`chatcli/tree.py`（预填语义 + `NO_BRANCH`）、
-`chatcli/transcript.py`、`chatcli/turn.py`（拆 begin/finish）、`chatcli/sampling.py`、`chatcli/sessions.py`。
+`main.py`（双路径 + `--plain` + `apply_branch` + `EditSubmit`/`CancelEdit`）、`chatcli/api.py`（取消信号）、
+`chatcli/commands.py`（去 `pending`、删 `/history` `/cancel`、加 `/edit`）、`chatcli/tree.py`（预填语义 + `NO_BRANCH`）、
+`chatcli/transcript.py`（`branch_text()` 带 focus 行号）、`chatcli/turn.py`（拆 begin/finish）、
+`chatcli/sessions.py`（`fork_with_edit()`）、`chatcli/sampling.py`、`chatcli/ui.py`（编辑模式方法）。
 
 ### 不再使用而删掉的
 

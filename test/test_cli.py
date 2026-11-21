@@ -348,6 +348,15 @@ class TurnRollbackTests(ChatTestBase):
         self.assertEqual(messages[-2]["message"]["content"], "问题")
         self.assertIsNone(messages[-2]["parentId"])
 
+    def test_edit_is_unavailable_in_plain_mode(self) -> None:
+        """/edit 只服务于 TUI；行模式下只提示不可用，不能碰会话。"""
+        self.run_cli(["问题", "/exit"])
+        before = self.objects()
+        code, out = self.run_cli(["/edit 1", "/exit"], argv=["--continue"])
+        self.assertEqual(code, 0)
+        self.assertIn("/edit 仅在全屏 TUI 下可用", out)
+        self.assertEqual(self.objects(), before)
+
 
 class TreeNavigationTests(ChatTestBase):
     def test_tree_select_assistant_branches_from_it(self) -> None:
@@ -1139,7 +1148,7 @@ class EntryPointTests(unittest.TestCase):
 
     def test_help_text_lists_every_command(self) -> None:
         for cmd in [
-            "/exit", "/tree", "/new", "/clone", "/resume", "/session",
+            "/exit", "/tree", "/edit", "/new", "/clone", "/resume", "/session",
             "/system", "/params", "/set", "/preset", "/reset", "/think",
             "/export", "/help",
         ]:
