@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import main as entry  # noqa: E402
 from chatcli import tree, ui  # noqa: E402
 from chatcli.sessions import Session  # noqa: E402
 from chatcli.tui.adapter import Exit, Interrupt, Submit, TuiUI  # noqa: E402
@@ -810,6 +811,36 @@ class TreeUserPreviewTests(unittest.TestCase):
         self.assertNotIn("第二问", transcript)
         self.assertNotIn("[重发]", transcript)
         self.assertNotIn("[已定位]", transcript)
+
+
+class HeaderLayoutTests(unittest.TestCase):
+    def test_hint_follows_the_model_line_at_the_top(self) -> None:
+        """操作提示属于顶部进场信息，不能跑到历史回放后面。"""
+        term = FakeTerminal(80, 24)
+        term.start()
+        tui = TuiUI(terminal=term)
+        session = unsaved_session([
+            {
+                "type": "message", "id": "1", "parentId": None,
+                "message": {"role": "user", "content": "第一句"},
+            },
+            {
+                "type": "message", "id": "2", "parentId": "1",
+                "message": {"role": "assistant", "content": "回答一"},
+            },
+        ])
+        previous = ui.current()
+        ui.set_current(tui)
+        try:
+            entry.print_header(session, False)
+        finally:
+            ui.set_current(previous)
+
+        lines = tui.transcript.all_lines(80)
+        self.assertIn("模型", lines[0])
+        self.assertIn("输入内容回车发送", lines[1])
+        self.assertIn("历史记录", "\n".join(lines[2:]))
+        self.assertNotIn("输入内容回车发送", "\n".join(lines[2:]))
 
 
 class PanelTests(unittest.TestCase):

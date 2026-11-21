@@ -120,11 +120,13 @@ def acquire_session(args: argparse.Namespace) -> tuple[Session | None, bool]:
 def print_header(session, is_new: bool) -> None:
     """两种模式共用的进场信息（走 ui，所以进 transcript 或 stdout 都行）。"""
     ui.current().notice(f"模型 {config.MODEL}  ·  {config.BASE_URL}", console.CYAN)
+    # 操作提示紧跟在模型行后面，属于页面顶部的进场信息；
+    # 不能放到历史回放之后，否则长会话一启动就把它压在屏幕最底下。
+    ui.current().notice("输入内容回车发送；/tree 会话树，/resume 切换会话，/help 帮助", console.CYAN)
     if is_new:
         print_session_brief(session, True)
     else:
         announce_resumed(session)
-    ui.current().notice("输入内容回车发送；/tree 会话树，/resume 切换会话，/help 帮助", console.CYAN)
     ui.current().block("")
 
 
