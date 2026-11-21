@@ -22,6 +22,7 @@ from .tree import tree_rows
 
 EDIT_TITLE = "编辑消息"
 EDIT_PROMPT = "选择要编辑的消息，回车取消 > "
+EDIT_HINT = "选择一个可编辑的消息"
 
 
 @dataclass
@@ -155,7 +156,7 @@ def choose_target(session: Session, arg: str) -> dict | None:
         f"{EDIT_TITLE} · 当前 {node_label(session.leaf)}", console.CYAN
     )
     while True:
-        choice = ui.current().choose(title, tree_rows(session), EDIT_PROMPT)
+        choice = ui.current().choose(title, tree_rows(session), EDIT_PROMPT, hint=EDIT_HINT)
         if choice is None:
             return None
         entry = session.by_id.get(choice)

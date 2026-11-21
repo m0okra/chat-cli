@@ -615,7 +615,9 @@ def pick_session(current: Session | None = None) -> Session | None:
             )
         )
 
-    choice = ui.current().choose(title, rows, "选择会话编号（回车取消）> ")
+    choice = ui.current().choose(
+        title, rows, "选择会话编号（回车取消）> ", hint="选择一个要切换的会话"
+    )
     if choice is None:
         return None
     try:

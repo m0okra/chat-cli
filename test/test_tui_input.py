@@ -965,6 +965,36 @@ class PanelTests(unittest.TestCase):
         # 行尾残留的背景文字前应重新贴上青色
         self.assertIn("\x1b[36m", row.split("┐")[-1] or row)
 
+    def test_border_labels_are_padded_with_a_space_on_both_sides(self) -> None:
+        """标题/脚栏两侧各留一格空格，空格之外是填充；页码与转角隔一格填充。"""
+        from chatcli.tui.panel import Panel
+        from chatcli.tui.text import visible_width
+
+        panel = Panel("会话树", [("1", "一行"), ("2", "两行")], "提示")
+        width, _height = panel.size(40, 10)
+        lines = panel.render(40, 10)
+        top, bottom = lines[0], lines[-1]
+        self.assertTrue(top.startswith("┌─ 会话树 "), top)
+        self.assertEqual(visible_width(top), width)
+        self.assertTrue(bottom.startswith("└─ ↑↓ Enter Esc "), bottom)
+        self.assertTrue(bottom.endswith(" 1/2 ─┘"), bottom)
+        self.assertEqual(visible_width(bottom), width)
+        # 标签两侧的空格不能变成破洞（空格旁边必须还有填充）
+        self.assertNotIn("┌  会话树", top)
+        self.assertNotIn("1/2─┘", bottom)
+
+    def test_hint_replaces_the_plain_prompt_in_the_footer(self) -> None:
+        """浮层不能输编号，脚栏用调用方给的键位提示，而不是 plain 的输入提示。"""
+        from chatcli.tui.panel import Panel
+
+        panel = Panel("会话树", [("1", "一行")], "输入编号切换，u 只看 user，回车取消 > ", hint="u 只看 user")
+        footer = panel.render(60, 10)[-1]
+        self.assertIn("u 只看 user", footer)
+        self.assertNotIn("输入编号切换", footer)
+        # 不传 hint 时退回老行为（给 /resume 之类没特别指定的调用方）
+        legacy = Panel("标题", [("1", "一行")], "选择 > ").render(60, 10)[-1]
+        self.assertIn("选择", legacy)
+
     def test_highlight_covers_whole_row_even_with_inline_colors(self) -> None:
         """树行里夹着 `\\x1b[0m` 会把反显一起复位，必须先剥色再反显。"""
         from chatcli.tui.panel import Panel

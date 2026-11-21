@@ -300,6 +300,8 @@ TOGGLE_USER_ONLY = "__toggle_user__"
 # 因为 None 同时是“分叉到空起点”的父节点 id。
 NO_BRANCH: object = object()
 TREE_PROMPT = "输入编号切换，u 只看 user，回车取消 > "
+# 浮层里不能输编号（那是 plain 后端的交互），脚栏只留 TUI 真能按的键
+TREE_HINT = "u 只看 user"
 
 
 def handle_tree(session: Session, arg: str) -> str | None | object:
@@ -311,7 +313,11 @@ def handle_tree(session: Session, arg: str) -> str | None | object:
     while True:
         rows = tree_rows(session, user_only=user_only)
         choice = ui.current().choose(
-            tree_title(session, user_only), rows, TREE_PROMPT, {"u": TOGGLE_USER_ONLY}
+            tree_title(session, user_only),
+            rows,
+            TREE_PROMPT,
+            {"u": TOGGLE_USER_ONLY},
+            hint=TREE_HINT,
         )
         if choice is None:
             return NO_BRANCH

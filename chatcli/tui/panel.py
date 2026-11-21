@@ -33,11 +33,15 @@ class Panel:
         rows: Sequence[tuple[str, str]],
         prompt: str,
         extra_keys: dict[str, str] | None = None,
+        hint: str | None = None,
     ) -> None:
         self.title = title
         self.rows = list(rows)
         self.prompt = prompt
         self.extra_keys = extra_keys or {}
+        # 脚栏提示：prompt 是给 plain 后端的“请输编号”式提问，浮层不能输入，
+        # 所以 TUI 可以单独给一条只描述键位的 hint（不传则搬 prompt 的老行为）。
+        self.hint = hint
         self.selected = 0
         self.scroll = 0
         self.result: str | None = None
@@ -129,16 +133,25 @@ class Panel:
             lines.append("│" + text + "│")
 
         position = f"{self.selected + 1}/{len(self.rows)}" if self.rows else "0/0"
-        hint = self.prompt.rstrip(" >")
+        hint = self.hint if self.hint is not None else self.prompt.rstrip(" >")
         footer = f"↑↓ Enter Esc · {hint}" if hint else "↑↓ Enter Esc"
         lines.append(self._border(panel_width, footer, "┘", "└", "─", right=position))
         return lines
 
     def _border(self, width: int, label: str, right_corner: str, left_corner: str, fill: str, right: str = "") -> str:
-        room = max(0, width - 2 - visible_width(right))
+        """拼一条边框：标签左右各留一格空格，空格之外是连续的填充。
+
+        即 `┌─ 标题 ─────┐` / `└─ 提示 ───── 3/8 ─┘`：标签离转角恒占 2 列（填充 + 空格），
+        右对齐的页码同样左右各一格、与转角隔一格填充，所以两边是镜像的。
+        分隔用填充字符本身，四条边看起来仍然连贯。
+        """
+        lead = fill + " "
+        tail = f" {right} {fill}" if right else ""
+        # 2 个转角 + lead + 标签后的空格 + tail
+        room = max(0, width - 2 - visible_width(lead) - 1 - visible_width(tail))
         text = truncate(label, room, "…")
-        text = text + fill * max(0, room - visible_width(text))
-        return f"{left_corner}{text}{right}{right_corner}"
+        body = text + " " + fill * max(0, room - visible_width(text))
+        return f"{left_corner}{lead}{body}{tail}{right_corner}"
 
     def composite(self, screen_lines: list[str], width: int, height: int) -> list[str]:
         """把浮层盖到屏幕缓冲上（在给定高度内居中），返回新的行列表。

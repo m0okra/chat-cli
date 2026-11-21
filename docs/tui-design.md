@@ -186,6 +186,12 @@ begin_edit(text) / end_edit()                   # 亮蓝边框 + 常驻状态提
 - **error / 中断 / 空回答**：保留 redirect 到父 user 的重发流程，但**行尾标注**
   `（→ 回退到父 user）`，让"选了 A 却跳到 B"可见
 - **`[0]` 空起点**：`set_leaf(None)`
+- **边框与脚栏**：标题左对齐、`xx/xx` 右对齐；两者都**左右各留一格空格**，空格之外是
+  连续的填充，所以标题离转角恒为 2 列：`┌─ 会话树 · 3 个分支 ──────┐`、
+  `└─ ↑↓ Enter Esc · u 只看 user ──── 3/8 ─┘`。
+  脚栏不复用 plain 的输入提示（那里写着“输入编号切换”，可浮层根本不能输入），
+  由调用方用 `hint=` 单独给键位说明：`/tree` 是 `u 只看 user`，`/edit` 是
+  `选择一个可编辑的消息`，`/resume` 是 `选择一个要切换的会话`。
 
 树形排布逻辑（`tree.py` 的 `_layout`/`_prefix`）保持不变，已有 5 个测试保护。
 
@@ -371,7 +377,7 @@ Kitty 协议协商 · OSC 52 兜底 · 跨会话输入历史持久化 · 顶部�
 | `chatcli/tui/input.py` | 311 | 读线程 + 序列切分 + 按键分类 + SGR 鼠标 |
 | `chatcli/tui/editor.py` | 438 | 多行输入区（T2 档） |
 | `chatcli/tui/transcript.py` | 190 | 三种条目 + 按宽度重排 + 增量重建 |
-| `chatcli/tui/panel.py` | 167 | 浮层列表（`/tree`、`/resume`） |
+| `chatcli/tui/panel.py` | 167 | 浮层列表（`/tree`、`/edit`、`/resume`；`hint=` 给 TUI 专用键位脚栏） |
 | `chatcli/tui/app.py` | 456 | 四段布局 + 帧渲染 + 滚动/滚动条/选区 |
 | `chatcli/tui/clipboard.py` | 129 | Windows 剪贴板（ctypes） |
 | `chatcli/tui/adapter.py` | 381 | `TuiUI` + 帧循环 + 阻塞式 `choose()` |

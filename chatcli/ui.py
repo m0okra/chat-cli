@@ -68,6 +68,7 @@ class UI(Protocol):
         rows: Sequence[tuple[str, str]],
         prompt: str,
         extra_keys: dict[str, str] | None = None,
+        hint: str | None = None,
     ) -> str | None:
         """在若干行里选一个。rows 是 (key, 已排好的文本行)，返回被选中的 key；取消返回 None。
 
@@ -75,7 +76,11 @@ class UI(Protocol):
         而 `/resume` 的选择单位是会话序号——两者都能表达或与行文本一一对应。
 
         `extra_keys` 是“按这个键也当作一个结果返回”的映射，`/tree` 用它实现 `u` 切换。
+
+        `prompt` 是 plain 后端的输入提示（那里真的能打字）；TUI 浮层不能输入，
+        所以另给一条只描述键位的 `hint`，不传就退回搬 `prompt`。
         """
+
 
     def set_input(self, text: str) -> None:
         """把文本放进输入区（`/tree` 预填）。plain 后端记为"下一次输入的默认值"。"""
@@ -216,7 +221,9 @@ class PlainUI:
         rows: Sequence[tuple[str, str]],
         prompt: str,
         extra_keys: dict[str, str] | None = None,
+        hint: str | None = None,
     ) -> str | None:
+        # hint 只服务于 TUI 浮层；plain 这里真的能打字，用 prompt 就行
         if title:
             print(title)
         keys = set()
