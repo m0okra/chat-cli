@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 
-from . import console
+from . import console, ui
 from .session_info import context_info, count_branches
 from .sessions import Session, SessionError, node_label
 
@@ -158,10 +158,10 @@ def _prefix(frame: _Frame) -> str:
     return "".join(cells)
 
 
-def tree_lines(session: Session, user_only: bool = False) -> list[str]:
-    """把会话树渲染成文本行（含空起点那一行，不含标题）。
+def tree_rows(session: Session, user_only: bool = False) -> list[tuple[str, str]]:
+    """把会话树渲染成 (key, 文本行) 列表。key 就是节点 id（空起点用 "0"）。
 
-    空起点是真实可选的起点（/tree 0），所以单独画一行；它下面挂着所有根消息，
+    空起点是真实可选的起点（/tree 0），所以单独一行；它下面挂着所有根消息，
     有多个根时这些根才画 ├─ / └─。
     """
     _, children, roots = build_tree(session, user_only=user_only)
@@ -171,82 +171,88 @@ def tree_lines(session: Session, user_only: bool = False) -> list[str]:
     line = f"{mark} [0] {console.pad_display('空起点', 10)}── 仅系统提示词 ──"
     if session.leaf is None:
         line += "  ← 当前"
-    lines = [console.colorize(line, console.CYAN if session.leaf is None else console.DIM)]
+    rows: list[tuple[str, str]] = [
+        ("0", console.colorize(line, console.CYAN if session.leaf is None else console.DIM))
+    ]
 
     for frame in _layout(roots, children):
         prefix = _prefix(frame)
         if prefix:
             prefix = console.colorize(prefix, console.DIM)
-        lines.append(prefix + _format_node(session, frame.entry, active))
-    return lines
+        rows.append((str(frame.entry["id"]), prefix + _format_node(session, frame.entry, active)))
+    return rows
 
 
-def print_tree(session: Session, user_only: bool = False) -> None:
+def tree_lines(session: Session, user_only: bool = False) -> list[str]:
+    """只要文本行（测试与纯文本展示用）。"""
+    return [text for _, text in tree_rows(session, user_only=user_only)]
+
+
+def tree_title(session: Session, user_only: bool = False) -> str:
     context_count, context_chars = context_info(session)
     leaf_label = f"#{session.leaf}" if session.leaf else "空起点"
     title = "会话树" + ("（仅 user 消息）" if user_only else "")
-    print(
-        console.colorize(
-            f"{title} · {count_branches(session)} 个分支 · 当前 {leaf_label} · "
-            f"上下文 {context_count} 条 / {context_chars} 字",
-            console.CYAN,
-        )
+    return console.colorize(
+        f"{title} · {count_branches(session)} 个分支 · 当前 {leaf_label} · "
+        f"上下文 {context_count} 条 / {context_chars} 字",
+        console.CYAN,
     )
-    for line in tree_lines(session, user_only=user_only):
-        print(line)
 
 
 def _print_switch(session: Session) -> None:
     count, chars = context_info(session)
-    print(console.colorize(f"已切到 {node_label(session.leaf)} · 上下文 {count} 条 / {chars} 字", console.CYAN))
+    ui.current().notice(f"已切到 {node_label(session.leaf)} · 上下文 {count} 条 / {chars} 字", console.CYAN)
 
 
-def _begin_user_edit(session: Session, entry: dict, old_leaf: str | None) -> dict | None:
+def _begin_user_edit(session: Session, entry: dict) -> str | None:
+    """把这条 user 消息的原文放进输入区，返回应该分叉的父节点 id。
+
+    注意：**不**在这里 `set_leaf`。选择动作本身不该改会话状态——否则取消/关闭面板就要
+    再写一条 leaf 记录回去，jsonl 里会留下“改过去又改回来”的垃圾对。分叉推迟到真正
+    发送那一刻（`main` 里的 `apply_branch`）。
+    """
     parent_id = entry.get("parentId")
-    try:
-        session.set_leaf(parent_id)
-    except SessionError as exc:
-        print(console.colorize(f"[无法定位] {exc}", console.RED))
-        return None
     content = (entry.get("message") or {}).get("content") or ""
-    print(console.colorize(f"[重发] #{entry['id']} 原文（定位到 {node_label(parent_id)} 之后）：", console.CYAN))
-    print(content)
-    print(console.colorize("回车 = 原样重发；输入新内容 = 替换后重发；/cancel = 取消", console.CYAN))
-    return {"text": content, "old_leaf": old_leaf}
+    ui.current().set_input(content)
+    ui.current().notice(
+        f"[重发] #{entry['id']} 原文已放入输入区；发送后将从 {node_label(parent_id)} 分叉",
+        console.CYAN,
+    )
+    return parent_id
 
 
-def _redirect_to_parent(session: Session, entry: dict, old_leaf: str | None) -> dict | None:
+def _redirect_to_parent(session: Session, entry: dict) -> str | None | object:
     parent_id = entry.get("parentId")
     parent = session.by_id.get(parent_id) if parent_id else None
     if parent is not None and parent.get("type") == "message" and (parent.get("message") or {}).get("role") == "user":
-        return _begin_user_edit(session, parent, old_leaf)
+        return _begin_user_edit(session, parent)
     try:
         session.set_leaf(parent_id if parent_id in session.by_id else None)
     except SessionError as exc:
-        print(console.colorize(f"[无法定位] {exc}", console.RED))
-        return None
+        ui.current().notice(f"[无法定位] {exc}", console.RED)
+        return NO_BRANCH
     _print_switch(session)
-    return None
+    return NO_BRANCH
 
 
-def _apply_selection(session: Session, raw: str) -> dict | None:
+def _apply_selection(session: Session, raw: str) -> str | None | object:
+    """处理一个选中的 key。返回分叉点 / None（从空起点）/ NO_BRANCH（无需分叉）。"""
     if not raw.isdigit():
-        print(console.colorize(f"[无效编号] {raw}", console.RED))
-        return None
-    old_leaf = session.leaf
+        ui.current().notice(f"[无效编号] {raw}", console.RED)
+        return NO_BRANCH
     if raw == "0":
         session.set_leaf(None)
         _print_switch(session)
-        return None
+        return NO_BRANCH
 
     entry = session.by_id.get(raw)
     if entry is None or entry.get("type") not in {"message", "error"}:
-        print(console.colorize(f"[未知节点] #{raw}", console.RED))
-        return None
+        ui.current().notice(f"[未知节点] #{raw}", console.RED)
+        return NO_BRANCH
 
     if entry.get("type") == "error":
-        print(console.colorize(f"[提示] #{raw} 是错误记录，转入其父 user 节点的重发流程", console.YELLOW))
-        return _redirect_to_parent(session, entry, old_leaf)
+        ui.current().notice(f"[提示] #{raw} 是错误记录（→ 回退到父 user）", console.YELLOW)
+        return _redirect_to_parent(session, entry)
 
     message = entry.get("message") or {}
     role = message.get("role")
@@ -254,27 +260,38 @@ def _apply_selection(session: Session, raw: str) -> dict | None:
     content = message.get("content") or ""
     if role == "assistant" and (status or not content):
         kind = "中断" if status else "空"
-        print(console.colorize(f"[提示] #{raw} 是{kind}记录，转入其父 user 节点的重发流程", console.YELLOW))
-        return _redirect_to_parent(session, entry, old_leaf)
+        ui.current().notice(f"[提示] #{raw} 是{kind}记录（→ 回退到父 user）", console.YELLOW)
+        return _redirect_to_parent(session, entry)
 
     if role == "user":
-        return _begin_user_edit(session, entry, old_leaf)
+        return _begin_user_edit(session, entry)
 
     session.set_leaf(entry["id"])
     _print_switch(session)
-    return None
+    return NO_BRANCH
 
 
-def handle_tree(session: Session, arg: str) -> dict | None:
+TOGGLE_USER_ONLY = "__toggle_user__"
+# handle_tree 的返回值多一个哨兵："不需要分叉"。不能用 None 表达，
+# 因为 None 同时是“分叉到空起点”的父节点 id。
+NO_BRANCH: object = object()
+TREE_PROMPT = "输入编号切换，u 只看 user，回车取消 > "
+
+
+def handle_tree(session: Session, arg: str) -> str | None | object:
+    """打开树面板或按参数直接跳转。返回值：父节点 id / None（从空起点分叉）/ NO_BRANCH。"""
     if arg and arg.lower() not in {"u", "user"}:
         return _apply_selection(session, arg)
 
-    print_tree(session, user_only=bool(arg))
-    try:
-        choice = input(console.colorize("输入编号切换，回车取消 > ", console.CYAN)).strip()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return None
-    if not choice:
-        return None
-    return _apply_selection(session, choice)
+    user_only = bool(arg)
+    while True:
+        rows = tree_rows(session, user_only=user_only)
+        choice = ui.current().choose(
+            tree_title(session, user_only), rows, TREE_PROMPT, {"u": TOGGLE_USER_ONLY}
+        )
+        if choice is None:
+            return NO_BRANCH
+        if choice == TOGGLE_USER_ONLY:
+            user_only = not user_only
+            continue
+        return _apply_selection(session, choice)

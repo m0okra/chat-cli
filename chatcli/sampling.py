@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from . import console
+from . import console, ui
 
 # 默认值来自 Qwen3.5-9B 官方模型卡（HuggingFace）与 Unsloth 的本地部署文档。
 # 注意字段名：llama.cpp server 认 repeat_penalty；写 repetition_penalty 会被**静默忽略**
@@ -164,20 +164,26 @@ def compact_sampling(params: dict[str, float]) -> str:
 
 def print_params() -> None:
     """打印当前采样参数，带 * 的是 /set 覆盖过的。"""
-    print(console.colorize(f"预设 {_PRESET} · 思考模式 {'开' if _ENABLE_THINKING else '关'}", console.CYAN))
+    lines = [console.colorize(f"预设 {_PRESET} · 思考模式 {'开' if _ENABLE_THINKING else '关'}", console.CYAN)]
     for key, value in active().items():
         mark = " *" if key in _OVERRIDES else "  "
-        print(f"  {SHORT_NAMES.get(key, key):<16}{fmt_value(key, value):>10}{mark}")
+        lines.append(f"  {SHORT_NAMES.get(key, key):<16}{fmt_value(key, value):>10}{mark}")
     if _OVERRIDES:
-        print(console.colorize("  (* = /set 覆盖，/reset 还原预设)", console.CYAN))
+        lines.append(console.colorize("  (* = /set 覆盖，/reset 还原预设)", console.CYAN))
+    ui.current().block("\n".join(lines))
 
 
 def apply_set(args_text: str) -> None:
     """处理 /set key=value …，直接改运行中的采样参数。"""
     tokens = args_text.replace("，", " ").replace(",", " ").split()
     if not tokens:
-        print(console.colorize("用法：/set 键=值 [键=值 …]　例：/set temperature=0.8 presence_penalty=1.8", console.CYAN))
-        print(console.colorize("可调键：" + " ".join(sorted(SAMPLER_KEYS)), console.CYAN))
+        ui.current().block(
+            console.colorize(
+                "用法：/set 键=值 [键=值 …]　例：/set temperature=0.8 presence_penalty=1.8", console.CYAN
+            )
+            + "\n"
+            + console.colorize("可调键：" + " ".join(sorted(SAMPLER_KEYS)), console.CYAN)
+        )
         return
 
     updates: dict[str, float] = {}
@@ -205,32 +211,33 @@ def apply_set(args_text: str) -> None:
 
     if updates:
         apply_overrides(updates)
-        print(console.colorize("已调整：" + " ".join(f"{k}={fmt_value(k, v)}" for k, v in updates.items()), console.CYAN))
-        print(console.colorize("当前生效：" + compact_sampling(active()), console.CYAN))
+        ui.current().block(
+            console.colorize("已调整：" + " ".join(f"{k}={fmt_value(k, v)}" for k, v in updates.items()), console.CYAN)
+            + "\n"
+            + console.colorize("当前生效：" + compact_sampling(active()), console.CYAN)
+        )
     for err in errors:
-        print(console.colorize(f"[忽略] {err}", console.RED))
+        ui.current().notice(f"[忽略] {err}", console.RED)
 
 
 def apply_preset(name: str) -> None:
     """切换预设，同时清空 /set 覆盖。"""
     if not set_preset(name):
-        print(console.colorize(f"[未知预设] {name}，可用：{'、'.join(SAMPLING_PRESETS)}", console.RED))
+        ui.current().notice(f"[未知预设] {name}，可用：{'、'.join(SAMPLING_PRESETS)}", console.RED)
         return
-    print(console.colorize(f"[已切换预设] {name}：{compact_sampling(active())}", console.CYAN))
+    ui.current().notice(f"[已切换预设] {name}：{compact_sampling(active())}", console.CYAN)
     want_thinking = not name.startswith("instruct")
     if want_thinking != _ENABLE_THINKING:
-        print(
-            console.colorize(
-                f"  提示：该预设通常配合思考模式{'开' if want_thinking else '关'}使用，"
-                f"当前为{'开' if _ENABLE_THINKING else '关'}，可用 /think {'on' if want_thinking else 'off'} 切换",
-                console.YELLOW,
-            )
+        ui.current().notice(
+            f"  提示：该预设通常配合思考模式{'开' if want_thinking else '关'}使用，"
+            f"当前为{'开' if _ENABLE_THINKING else '关'}，可用 /think {'on' if want_thinking else 'off'} 切换",
+            console.YELLOW,
         )
 
 
 def apply_think(mode: str) -> None:
     if mode not in {"on", "off"}:
-        print(console.colorize(f"[用法] /think on|off　当前：{'on' if _ENABLE_THINKING else 'off'}", console.CYAN))
+        ui.current().notice(f"[用法] /think on|off　当前：{'on' if _ENABLE_THINKING else 'off'}", console.CYAN)
         return
     set_thinking(mode == "on")
-    print(console.colorize(f"[思考模式] {'开' if _ENABLE_THINKING else '关'}", console.CYAN))
+    ui.current().notice(f"[思考模式] {'开' if _ENABLE_THINKING else '关'}", console.CYAN)

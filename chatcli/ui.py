@@ -1,0 +1,212 @@
+# -*- coding: utf-8 -*-
+"""界面抽象层：命令层只通过这里说话，不再直接 `print()`。
+
+两种后端：
+
+- `PlainUI` —— 就是 `print()` / `input()`。喂单元测试、管道、重定向、`--plain`。
+- `TuiUI`（在 `tui/` 下）—— 全屏渲染，应用自持视口。
+
+## 为什么用模块级"当前 UI"而不是层层传参
+
+`tree.py`、`sampling.py`、`sessions.py` 这些深调用点都要往外吐字。把 ui 塞进每个函数签名
+会污染整条调用链（`dispatch -> handle_tree -> _apply_selection -> ...`），而本仓库已经有
+`config` / `sampling` 这类模块级全局状态，风格一致。切后端只调一次 `set_current()`。
+
+## message() 在 plain 下为什么可能什么都不打印
+
+plain 模式里用户敲的字由终端自己回显，程序再从 print 一遍就重复了。所以
+`PlainUI.message("user", ...)` 是空操作，而 TUI 后端会真的插入一条用户消息。
+"在屏幕上有这行字"是后端的事，不是调用方的事。
+"""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import Sequence
+from typing import Protocol, runtime_checkable
+
+from . import console
+
+
+@runtime_checkable
+class MessageHandle(Protocol):
+    """一条正在生成的消息。流式时反复 `append()`，收尾调一次 `end()`。"""
+
+    def append(self, text: str, reasoning: bool = False) -> None:
+        """追加一段增量文本。reasoning=True 表示这是思考内容。"""
+
+    def end(self) -> None:
+        """本轮结束。后端据此收尾（plain 补一个换行，TUI 停止"生成中"标记）。"""
+
+
+@runtime_checkable
+class UI(Protocol):
+    """命令层能用的全部界面能力。故意只有七个方法。"""
+
+    def message(self, role: str, text: str = "") -> MessageHandle:
+        """开一条消息。role 取 "user" / "assistant"。"""
+
+    def block(self, text: str) -> None:
+        """追加一段一次性多行文本（可含 ANSI）。**不要**预先按宽度换行，渲染方负责重排。"""
+
+    def notice(self, text: str, color: str = console.DIM) -> None:
+        """追加一行提示（导出成功、报错、中断……）。"""
+
+    def choose(
+        self,
+        title: str,
+        rows: Sequence[tuple[str, str]],
+        prompt: str,
+        extra_keys: dict[str, str] | None = None,
+    ) -> str | None:
+        """在若干行里选一个。rows 是 (key, 已排好的文本行)，返回被选中的 key；取消返回 None。
+
+        用 key 而不是下标，是因为 `/tree` 的选择单位是**节点 id**（行文本里的 `[12]`），
+        而 `/resume` 的选择单位是会话序号——两者都能表达或与行文本一一对应。
+
+        `extra_keys` 是“按这个键也当作一个结果返回”的映射，`/tree` 用它实现 `u` 切换。
+        """
+
+    def set_input(self, text: str) -> None:
+        """把文本放进输入区（`/tree` 预填）。plain 后端记为"下一次输入的默认值"。"""
+
+    def consume_prefill(self) -> str | None:
+        """取走上一次 `set_input()` 的值（取完就清）。
+
+        plain 后端靠它实现"空回车 = 用预填内容"；TUI 后端返回 None，因为文字
+        已经在编辑器里，主循环下一次拿到的就是完整输入。
+        """
+
+    def clear_transcript(self) -> None:
+        """清空并重建转录区（切分支后）。"""
+
+    def request_exit(self, text: str) -> None:
+        """请求退出程序，`text` 是给 `choose()` 的默认动作之类的一次性说明。"""
+
+
+# ---------------------------------------------------------------- plain 后端
+
+
+class _PlainMessage:
+    """把 `[思考] …[回答] …` 这段流式打印原样复刻出来。
+
+    前缀是**惰性**打的：思考先到就打 `[思考] `，正文先到就打 `[回答] `。
+    从思考切到正文时补一个换行（和改造前的行为逐字节一致，测试依赖它）。
+    """
+
+    def __init__(self, role: str) -> None:
+        self.role = role
+        self._in_reasoning = False
+        self._answer_started = False
+        self.ended = False
+
+    def append(self, text: str, reasoning: bool = False) -> None:
+        if not text:
+            return
+        if reasoning:
+            if not self._in_reasoning:
+                self._in_reasoning = True
+                print(console.colorize("[思考] ", console.YELLOW), end="", flush=True)
+            print(console.colorize(text, console.DIM), end="", flush=True)
+            return
+        if self._in_reasoning:
+            print()
+            self._in_reasoning = False
+        if not self._answer_started:
+            self._answer_started = True
+            print(console.colorize("[回答] ", console.GREEN), end="", flush=True)
+        print(text, end="", flush=True)
+
+    def end(self) -> None:
+        if self.ended:
+            return
+        self.ended = True
+        if self._in_reasoning or self._answer_started:
+            print(flush=True)
+
+
+class PlainUI:
+    """`print()` / `input()` 后端。所有输出与原实现逐字节一致。"""
+
+    def __init__(self) -> None:
+        self._pending_input: str | None = None
+
+    # -- 输出 ----------------------------------------------------------
+    def message(self, role: str, text: str = "") -> MessageHandle:
+        handle = _PlainMessage(role)
+        if text:
+            handle.append(text, reasoning=False)
+        return handle
+
+    def block(self, text: str) -> None:
+        print(text)
+
+    def notice(self, text: str, color: str = console.DIM) -> None:
+        print(console.colorize(text, color))
+
+    # -- 交互 ----------------------------------------------------------
+    def choose(
+        self,
+        title: str,
+        rows: Sequence[tuple[str, str]],
+        prompt: str,
+        extra_keys: dict[str, str] | None = None,
+    ) -> str | None:
+        if title:
+            print(title)
+        keys = set()
+        for key, text in rows:
+            keys.add(key)
+            print(text)
+        try:
+            raw = input(console.colorize(prompt, console.CYAN)).strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return None
+        if not raw:
+            return None
+        if extra_keys and raw in extra_keys:
+            return extra_keys[raw]
+        if raw in keys:
+            return raw
+        self.notice(f"[无效编号] {raw}", console.RED)
+        return None
+
+    def set_input(self, text: str) -> None:
+        """没有"预填"这回事，只能记成下一轮 `input()` 的默认值。
+
+        主循环读到空字符串时用这个值 —— 正好等于老代码里"空回车 = 原样重发"的语义。
+        """
+        self._pending_input = text
+
+    def take_pending_input(self) -> str | None:
+        text = self._pending_input
+        self._pending_input = None
+        return text
+
+    def consume_prefill(self) -> str | None:
+        return self.take_pending_input()
+
+    def clear_transcript(self) -> None:
+        """plain 下转录区就是滚过去的 stdout，清不掉也不需要清。"""
+
+    def request_exit(self, text: str) -> None:
+        self.notice(text, console.CYAN)
+
+
+# ---------------------------------------------------------------- 当前后端
+
+_current: UI = PlainUI()
+
+
+def current() -> UI:
+    return _current
+
+
+def set_current(ui: UI) -> None:
+    global _current
+    _current = ui
+
+
+def is_plain() -> bool:
+    return isinstance(_current, PlainUI) or not sys.stdout.isatty()

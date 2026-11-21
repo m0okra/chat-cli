@@ -8,10 +8,35 @@ stream_chat`），否则测试替换 `api.stream_chat` 会静默失效。
 from __future__ import annotations
 
 import json
+import threading
 
 import requests
 
 from . import config, sampling
+
+
+class ApiCancelled(Exception):
+    """用户中断（Ctrl+C / Esc）。不是错误，`run_turn` 会当成 interrupted 处理。"""
+
+
+# 当前生效的中断信号。用模块级而不是参数，是因为测试替换 `api.stream_chat` 时
+# 用的还是单参数函数，加参数会让假实现当场失效。
+_cancel: threading.Event | None = None
+
+
+def set_cancel(event: threading.Event | None) -> None:
+    global _cancel
+    _cancel = event
+
+
+def _check_cancel() -> None:
+    if _cancel is not None and _cancel.is_set():
+        raise ApiCancelled("cancelled")
+
+
+def is_cancelled() -> bool:
+    """给自检/自定义流式实现用：它们不经过本模块的 SSE 循环，得自己查一下。"""
+    return _cancel is not None and _cancel.is_set()
 
 
 def build_payload(messages: list[dict]) -> dict:
@@ -53,6 +78,7 @@ def stream_chat(messages: list[dict]):
             raise RuntimeError(f"HTTP {resp.status_code}: {body}")
 
         for raw in resp.iter_lines(decode_unicode=False):
+            _check_cancel()
             if not raw:
                 continue
             line = raw.decode("utf-8", errors="replace").strip()

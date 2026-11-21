@@ -22,7 +22,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from . import config, console
+from . import config, console, ui
 
 
 class SessionError(Exception):
@@ -461,39 +461,37 @@ def find_session_by_prefix(value: str) -> Path:
 def pick_session(current: Session | None = None) -> Session | None:
     metas = [m for m in (session_meta(p) for p in session_files()) if m]
     if not metas:
-        print(console.colorize("[提示] 没有可用的已保存会话", console.CYAN))
+        ui.current().notice("[提示] 没有可用的已保存会话", console.CYAN)
         return None
 
-    print(console.colorize("已保存的会话（按最后修改倒序）：", console.CYAN))
-    print(
-        console.colorize(
+    title = (
+        console.colorize("已保存的会话（按最后修改倒序）：", console.CYAN)
+        + "\n"
+        + console.colorize(
             "  上下文 = 当前分支最近一次请求的 token（≈此刻占用）；"
             "累计 = 全文件所有请求之和",
             console.DIM,
         )
     )
+    rows: list[tuple[str, str]] = []
     for index, meta in enumerate(metas, 1):
         marker = "  ←当前" if current is not None and current.path == meta["path"] else ""
         preview = console.truncate_display(meta["first_user"] or "(无用户消息)", 36)
-        print(
-            f"  {index:>2}  {meta['mtime'].strftime('%Y-%m-%d %H:%M')}  "
-            f"{meta['messages']:>3} 条  "
-            f"上下文 {meta['context_tokens']:>6} token  "
-            f"累计 {meta['total_tokens']:>7} token  {preview}{marker}"
+        rows.append(
+            (
+                str(index),
+                f"  {index:>2}  {meta['mtime'].strftime('%Y-%m-%d %H:%M')}  "
+                f"{meta['messages']:>3} 条  "
+                f"上下文 {meta['context_tokens']:>6} token  "
+                f"累计 {meta['total_tokens']:>7} token  {preview}{marker}",
+            )
         )
 
-    try:
-        choice = input(console.colorize("选择会话编号（回车取消）> ", console.CYAN)).strip()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return None
-    if not choice:
-        return None
-    if not choice.isdigit() or not 1 <= int(choice) <= len(metas):
-        print(console.colorize(f"[无效编号] {choice}", console.RED))
+    choice = ui.current().choose(title, rows, "选择会话编号（回车取消）> ")
+    if choice is None:
         return None
     try:
         return load_session(metas[int(choice) - 1]["path"])
     except SessionError as exc:
-        print(console.colorize(f"[无法打开] {exc}", console.RED))
+        ui.current().notice(f"[无法打开] {exc}", console.RED)
         return None

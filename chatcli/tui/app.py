@@ -1,0 +1,456 @@
+# -*- coding: utf-8 -*-
+"""应用外壳：四段布局 + 一帧的渲染 + 帧循环。
+
+布局是**写死的四段**（不做通用 flexbox）：
+
+    ┌ transcript（吃剩余高度，可滚动，最右 1 列滚动条）┐
+    │ …                                                │
+    │ ↓ Jump to latest message   ← 滚离底部时出现在最后一行
+    ├──────────────────────────────────────────────────┤
+    │ 状态行（1 行）                                    │
+    ├──────────────────────────────────────────────────┤
+    │ dock：输入区（含上下边框，高度自适应）             │
+    └──────────────────────────────────────────────────┘
+
+浮层（会话树、会话列表）不在这里：`Panel` 画进同一块屏幕缓冲，由 `App` 在帧末叠加。
+这样浮层不需要知道布局，也不会把底下的内容顶走。
+
+`App` 只管"给定状态画一帧"，按键与线程在 M3 的输入层里，两边通过 `request_render()`
+和几个公开方法（`scroll_by` / `scroll_to_bottom` / `flash`）通信。
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Protocol
+
+from .screen import Screen
+from .terminal import Terminal
+from .text import char_width, iter_tokens, pad, slice_cells, slice_columns, strip_ansi, truncate, visible_width
+from .transcript import Transcript
+
+SCROLLBAR_THUMB = "┃"
+SCROLLBAR_THUMB_ACTIVE = "█"
+SCROLLBAR_TRACK = "│"
+JUMP_LABEL = "↓ Jump to latest message"
+INVERSE_ON = "\x1b[7m"
+INVERSE_OFF = "\x1b[27m"
+FLASH_SECONDS = 3.0
+
+
+@dataclass
+class StatusInfo:
+    """状态行内容。窄屏时按 left → middle → right 的顺序丢弃。"""
+
+    left: str = ""
+    middle: str = ""
+    right: str = ""
+
+
+class Dock(Protocol):
+    """屏幕底部那块可交互区域（输入区）。"""
+
+    def render(self, width: int) -> list[str]:
+        """返回含上下边框的整块行，高度由自己决定。"""
+
+    def cursor(self) -> tuple[int, int] | None:
+        """相对本块顶部的 (row, col)；None 表示不显示光标。"""
+
+
+class NullDock:
+    """M3 之前/极端退化时用的占位输入区：一条边框 + 一行文本。"""
+
+    def __init__(self) -> None:
+        self.text = ""
+
+    def set_text(self, text: str) -> None:
+        self.text = text
+
+    def render(self, width: int) -> list[str]:
+        rule = "─" * max(1, width)
+        body = truncate("> " + self.text, max(1, width))
+        return [rule, body, rule]
+
+    def cursor(self) -> tuple[int, int] | None:
+        return 1, min(1 + 2 + visible_width(self.text), 79)
+
+
+class App:
+    def __init__(
+        self,
+        terminal: Terminal,
+        transcript: Transcript,
+        dock: Dock,
+        *,
+        tick_seconds: float = 1 / 60,
+    ) -> None:
+        self.terminal = terminal
+        self.screen = Screen(terminal)
+        self.transcript = transcript
+        self.dock = dock
+        self.tick_seconds = tick_seconds
+        self.top = 0
+        self.follow = True
+        self.status = StatusInfo()
+        self.running = False
+        self._flash: str | None = None
+        self._flash_until = 0.0
+        self._dirty = True
+        self._scrollbar_chars: list[str] = []
+        self.scrollbar_height = 0
+        self.panel = None
+        # 选区：坐标是“转录区绝对行列”，列按显示列算
+        self.sel_anchor: tuple[int, int] | None = None
+        self.sel_focus: tuple[int, int] | None = None
+        self.sel_drag_edge = 0          # -1 顶部 / +1 底部 / 0 不在边缘
+        self._scrollbar_drag = False
+        self._scrollbar_grab = 0
+        self.last_frame_ms = 0.0
+
+    # -- 外部操作 ------------------------------------------------------
+    @property
+    def dirty(self) -> bool:
+        return self._dirty
+
+    def flash_active(self) -> bool:
+        return bool(self._flash) and time.monotonic() < self._flash_until
+
+    def request_render(self) -> None:
+        self._dirty = True
+
+    def flash(self, text: str) -> None:
+        self._flash = text
+        self._flash_until = time.monotonic() + FLASH_SECONDS
+        self.request_render()
+
+    def scroll_by(self, lines: int) -> None:
+        total = self.transcript.height(self._body_width())
+        visible = self._transcript_height()
+        max_top = max(0, total - visible)
+        base = max_top if self.follow else self.top
+        new_top = max(0, min(max_top, base + lines))
+        self.follow = new_top >= max_top
+        self.top = max_top if self.follow else new_top
+        self.request_render()
+
+    def scroll_to_bottom(self) -> None:
+        self.follow = True
+        self.request_render()
+
+    def scroll_to_top(self) -> None:
+        self.follow = False
+        self.top = 0
+        self.request_render()
+
+    def scroll_page(self, direction: int) -> None:
+        """整页滚动，留 2 行重叠，方便接着读。"""
+        page = max(1, self._transcript_height() - 2)
+        self.scroll_by(direction * page)
+
+    # -- 选区 ----------------------------------------------------------
+    def content_point(self, row: int, col: int) -> tuple[int, int]:
+        """把屏幕坐标（转录区相对）转成转录区绝对（行, 列）。"""
+        line = self.top + max(0, row)
+        return line, max(0, min(col, self._body_width() - 1))
+
+    def begin_selection(self, row: int, col: int) -> None:
+        point = self.content_point(row, col)
+        self.sel_anchor = point
+        self.sel_focus = point
+        self.sel_drag_edge = 0
+        self.request_render()
+
+    def update_selection(self, row: int, col: int) -> None:
+        if self.sel_anchor is None:
+            return
+        self.sel_focus = self.content_point(row, col)
+        transcript_h = self._transcript_height()
+        if row <= 0:
+            self.sel_drag_edge = -1
+        elif row >= transcript_h - 1:
+            self.sel_drag_edge = 1
+        else:
+            self.sel_drag_edge = 0
+        self.request_render()
+
+    def end_selection(self) -> str | None:
+        """结束拖选，返回选中文本（没有选中则 None）。选区高亮保留。"""
+        self.sel_drag_edge = 0
+        return self.selection_text()
+
+    def clear_selection(self) -> None:
+        self.sel_anchor = None
+        self.sel_focus = None
+        self.sel_drag_edge = 0
+        self.request_render()
+
+    def has_selection(self) -> bool:
+        return self.sel_anchor is not None and self.selection_text() is not None
+
+    def selection_range(self) -> tuple[tuple[int, int], tuple[int, int]] | None:
+        if self.sel_anchor is None or self.sel_focus is None:
+            return None
+        first, second = sorted([self.sel_anchor, self.sel_focus])
+        if first == second:
+            return None
+        return first, second
+
+    def selection_text(self) -> str | None:
+        span = self.selection_range()
+        if span is None:
+            return None
+        (start_line, start_col), (end_line, end_col) = span
+        width = self._body_width()
+        lines = self.transcript.window(width, start_line, end_line - start_line + 1)
+        pieces: list[str] = []
+        last = len(lines) - 1
+        for index, line in enumerate(lines):
+            if index == 0 and index == last:
+                piece = slice_cells(line, start_col, end_col + 1)
+            elif index == 0:
+                piece = slice_cells(line, start_col, width)
+            elif index == last:
+                piece = slice_cells(line, 0, end_col + 1)
+            else:
+                piece = line
+            pieces.append(strip_ansi(piece).rstrip())
+        text = "\n".join(pieces).strip("\n")
+        return text or None
+
+    def tick_autoscroll(self, lines: int = 1) -> None:
+        """拖选到边缘时由帧循环调用，一次滚一行。"""
+        if self.sel_drag_edge != 0:
+            self.scroll_by(self.sel_drag_edge * lines)
+
+    # -- 滚动条 --------------------------------------------------------
+    def scrollbar_geometry(self) -> tuple[int, int, int, int, int] | None:
+        """返回 (column, track_top, track_height, thumb_top, thumb_height)，无滚动条则 None。"""
+        total = self.transcript.height(self._body_width())
+        transcript_h = self._transcript_height()
+        if total <= transcript_h or transcript_h <= 0:
+            return None
+        thumb_h = max(2, min(transcript_h, round(transcript_h * transcript_h / max(1, total))))
+        max_top = max(0, total - transcript_h)
+        offset = 0 if max_top == 0 else round(self.top / max_top * (transcript_h - thumb_h))
+        return self.screen.width - 1, 0, transcript_h, offset, thumb_h
+
+    def scrollbar_press(self, row: int) -> None:
+        geometry = self.scrollbar_geometry()
+        if geometry is None:
+            return
+        _column, _top, track, thumb_top, thumb_h = geometry
+        if thumb_top <= row < thumb_top + thumb_h:
+            self._scrollbar_drag = True
+            self._scrollbar_grab = row - thumb_top
+            return
+        # 点轨道：往那个方向翻一页
+        self.scroll_page(1 if row > thumb_top else -1)
+
+    def scrollbar_drag(self, row: int) -> None:
+        if not self._scrollbar_drag:
+            return
+        geometry = self.scrollbar_geometry()
+        if geometry is None:
+            return
+        _column, _top, track, _thumb_top, thumb_h = geometry
+        span = track - thumb_h
+        if span <= 0:
+            return
+        offset = max(0, min(span, row - self._scrollbar_grab))
+        total = self.transcript.height(self._body_width())
+        max_top = max(0, total - track)
+        self.follow = offset >= span
+        self.top = 0 if span == 0 else round(offset / span * max_top)
+        self.request_render()
+
+    def scrollbar_release(self) -> None:
+        self._scrollbar_drag = False
+
+    # -- 布局 ----------------------------------------------------------
+    def _body_width(self) -> int:
+        """转录区的排版宽度：**总是**给滚动条留最右一列。
+
+        滚动条按需出现，但排版宽度不能跟着变 —— 否则一出现滚动条，所有段落都要重排，
+        还会因“先按 80 列折行、再截到 79 列”而丢掉每行最后一个字。
+        代价是一列空白，远小于重排与丢字的代价。
+        """
+        return max(1, self.screen.width - 1)
+
+    def _transcript_height(self) -> int:
+        return max(1, self.screen.height - self._dock_height() - 1)
+
+    def _dock_height(self) -> int:
+        lines = self.dock.render(self.screen.width)
+        return max(1, len(lines))
+
+    # -- 一帧 ----------------------------------------------------------
+    def render_frame(self) -> None:
+        started = time.perf_counter()
+        resized = self.screen.begin()
+        width, height = self.screen.width, self.screen.height
+        if resized:
+            self._dirty = True
+
+        dock_lines = self.dock.render(width)
+        status_line = self._compose_status(width)
+        dock_h = min(max(1, len(dock_lines)), max(1, height - 2))
+        transcript_h = max(1, height - dock_h - 1)
+        if transcript_h + dock_h + 1 > height:  # 屏幕太矮
+            dock_h = max(0, height - transcript_h - 1)
+
+        body_width = self._body_width()
+        total = self.transcript.height(body_width)
+        max_top = max(0, total - transcript_h)
+        self.top = max_top if self.follow else max(0, min(self.top, max_top))
+        visible = self.transcript.window(body_width, self.top, transcript_h)
+
+        scrollbar = total > transcript_h
+
+        span = self.selection_range()
+        self.scrollbar_height = transcript_h
+
+        for row in range(transcript_h):
+            text = visible[row] if row < len(visible) else ""
+            text = truncate(text, max(1, body_width))
+            if span is not None:
+                text = self._highlight_row(text, self.top + row, span, body_width)
+            self.screen.put(row, text)
+
+        if scrollbar:
+            self._draw_scrollbar(transcript_h, total)
+
+        if not self.follow and total > transcript_h:
+            self._draw_jump_label(transcript_h, body_width)
+            if scrollbar:  # 跳转标记是整行重画，别把滚动条那一列抹掉
+                row = transcript_h - 1
+                self._put_at(row, width - 1, self._scrollbar_chars[row])
+
+        self.screen.put(transcript_h, status_line)
+
+        for offset, line in enumerate(dock_lines[:dock_h]):
+            self.screen.put(transcript_h + 1 + offset, truncate(line, width))
+
+        cursor = self.dock.cursor()
+        if self.panel is not None:
+            # 只盖在**转录区**上：盖到状态行/输入区就会把输入框的上下横线吃掉，
+            # 小终端 + 长树时特别明显。
+            self.screen.replace(self.panel.composite(self.screen.lines, width, transcript_h))
+            cursor = None
+        absolute = None
+        if cursor is not None:
+            row, col = cursor
+            absolute = (transcript_h + 1 + row, col)
+        self.screen.flush(absolute)
+
+        self._dirty = False
+        self.last_frame_ms = (time.perf_counter() - started) * 1000
+
+    def _highlight_row(
+        self, text: str, line: int, span: tuple[tuple[int, int], tuple[int, int]], width: int
+    ) -> str:
+        """把选区覆盖到的列包成反显。
+
+        **逐 token 走一遍**，而不是“前段 + 选中段 + 后段”三段拼接：选中段用的是重叠语义
+        （双宽字被碰一下列就整个算选中），它的起始列可能小于 `low`、宽度也可能大于
+        `high - low`。早先拿 `low + 宽度(选中段)` 去算后段的起点，会把夹在中间的那个字符
+        整段跳过 —— 表现就是“选区右端少了一个字 / 选区右边的第一个字消失”。
+
+        行内自带的 `\x1b[0m` 会把反显一起复位，所以每遇到一个复位序列且仍在选区内，
+        就补一次反显。
+        """
+        (start_line, start_col), (end_line, end_col) = span
+        if line < start_line or line > end_line:
+            return text
+        low = start_col if line == start_line else 0
+        high = end_col + 1 if line == end_line else width
+        if high <= low:
+            return text
+
+        out: list[str] = []
+        column = 0
+        inside = False
+        for kind, value in iter_tokens(text):
+            if kind == "ansi":
+                out.append(value)
+                if inside and value in {"\x1b[0m", "\x1b[m"}:
+                    out.append(INVERSE_ON)
+                continue
+            char_w = char_width(value)
+            covered = column + char_w > low and column < high
+            if covered != inside:
+                out.append(INVERSE_ON if covered else INVERSE_OFF)
+                inside = covered
+            out.append(value)
+            column += char_w
+        if inside:
+            out.append(INVERSE_OFF)
+        return "".join(out)
+
+    def transcript_height(self) -> int:
+        return self._transcript_height()
+
+    def _draw_scrollbar(self, transcript_h: int, total: int) -> None:
+        column = self.screen.width - 1
+        track = transcript_h
+        thumb_h = max(2, min(track, round(track * track / max(1, total))))
+        max_top = max(0, total - transcript_h)
+        offset = 0 if max_top == 0 else round(self.top / max_top * (track - thumb_h))
+        self._scrollbar_chars = []
+        for row in range(track):
+            in_thumb = offset <= row < offset + thumb_h
+            char = SCROLLBAR_THUMB if in_thumb else SCROLLBAR_TRACK
+            self._scrollbar_chars.append(char)
+            self._put_at(row, column, char)
+
+    def _draw_jump_label(self, transcript_h: int, body_width: int) -> None:
+        label = truncate(JUMP_LABEL, max(1, body_width), "")
+        label_width = visible_width(label)
+        if label_width + 2 > body_width:
+            return
+        start = max(0, (body_width - label_width) // 2)
+        row = transcript_h - 1
+        base = self.screen.lines[row] if row < len(self.screen.lines) else ""
+        left = _slice(base, 0, start)
+        right = _slice(base, start + label_width, max(0, body_width - start - label_width))
+        self.screen.put(row, truncate(f"{left}{INVERSE_ON} {label}{INVERSE_OFF} {right}", self.screen.width))
+
+    def _put_at(self, row: int, column: int, char: str) -> None:
+        base = self.screen.lines[row] if row < len(self.screen.lines) else ""
+        left = pad(_slice(base, 0, column), column)
+        right = _slice(base, column + 1, max(0, self.screen.width - column - 1))
+        # 注意：这里不能按字符串下标截断，左边可能含 ANSI 序列，必须按可见列截
+        self.screen.put(row, truncate(left + char + right, self.screen.width))
+
+    def _compose_status(self, width: int) -> str:
+        flash = self._flash if self.flash_active() else None
+        if self._flash and flash is None:
+            self._flash = None
+        info = self.status
+        right = flash or info.right
+        if not self.follow and not right:
+            right = "↓"
+
+        left, middle = info.left, info.middle
+        line = left
+        if middle:
+            gap = 1 if left else 0
+            room = width - visible_width(line) - gap
+            if visible_width(middle) <= room:
+                line += " " * gap + middle
+        right_width = visible_width(right)
+        if right and right_width < width:
+            fill = width - visible_width(line) - right_width
+            if fill >= 1:
+                line += " " * fill + right
+            elif middle:  # 挤不下就丢掉中段再试
+                line = left
+                fill = width - visible_width(line) - right_width
+                line += " " * max(1, fill) + right
+        return truncate(line, width)
+
+
+def _slice(text: str, start: int, length: int) -> str:
+    """按列切片（转义序列保留），供状态行/滚动条这类原地覆写使用。"""
+
+    return slice_columns(text, max(0, start), max(0, length))

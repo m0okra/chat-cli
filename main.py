@@ -7,11 +7,14 @@
 - 会话保存在 sessions/*.jsonl（pi 风格的 id/parentId 树），每条记录立即 append
 - 启动：默认新开；--continue 继续最近一次；--resume 列表选择；--session 前缀打开；
   -p 换提示词文件（只在真的新建会话时生效，恢复已有会话时提示并忽略）
-- 会话内：/tree 查看树并切换分支；选中 user 消息可原样重发或改写后分叉；/history 回放当前分支历史
+- 会话内：/tree 打开会话树（上下选择、u 只看 user、Esc 开关）；选中 user 消息会把原文
+  放进输入区，**发送时**才从它的父节点分叉
+- 界面：终端是 TTY 时进全屏（自持视口、滚动条、鼠标选区、右键粘贴）；非 TTY 或 --plain
+  自动降级为逐行打印的行模式（也是全部单元测试走的路）
 - /export 把当前分支的对话（正文，不含思考）导出成 exports/<会话文件主干>.md
 - 采样参数（temperature/top_p/top_k/min_p/presence_penalty/repeat_penalty）默认取
   Qwen3.5-9B 官方推荐值，可用 /params 查看、/set 现场调、/preset 换预设、/reset 还原
-- 命令：/exit /tree /history /export /new /clone /resume /session /system /params /set /preset /reset /think /help
+- 命令：/exit /tree /export /new /clone /resume /session /system /params /set /preset /reset /think /help
 - 退出（/exit、Ctrl+C、EOF）时提示 `-s <id>`，方便下次继续本会话（未落盘则不打）
 """
 
@@ -20,8 +23,9 @@ from __future__ import annotations
 import argparse
 import sys
 
-from chatcli import config, console
-from chatcli.commands import ChatState, dispatch
+from chatcli import api, config, console, sampling, ui
+from chatcli.commands import COMMAND_HINTS, ChatState, dispatch
+from chatcli.session_info import context_info
 from chatcli.sessions import (
     Session,
     SessionError,
@@ -31,7 +35,8 @@ from chatcli.sessions import (
     pick_session,
 )
 from chatcli.transcript import announce_resumed, print_resume_hint, print_session_brief
-from chatcli.turn import do_turn
+from chatcli.turn import begin_turn, do_turn, finish_turn, run_turn
+from chatcli.tui.adapter import stdin_is_tty
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -49,6 +54,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "-p", "--prompt-file", metavar="PATH",
         help="新会话使用的系统提示词文件（默认 prompt.md，相对当前目录解析）；"
              "与 --continue/--resume/--session 同用时，若真的恢复了已有会话则提示并忽略",
+    )
+    parser.add_argument(
+        "--plain", action="store_true",
+        help="强制使用行模式（默认：终端是 TTY 时进入全屏界面，否自动降级为行模式）",
     )
     return parser.parse_args(argv)
 
@@ -108,6 +117,170 @@ def acquire_session(args: argparse.Namespace) -> tuple[Session | None, bool]:
     return Session.create(config.load_system_prompt()), True
 
 
+def print_header(session, is_new: bool) -> None:
+    """两种模式共用的进场信息（走 ui，所以进 transcript 或 stdout 都行）。"""
+    ui.current().notice(f"模型 {config.MODEL}  ·  {config.BASE_URL}", console.CYAN)
+    if is_new:
+        print_session_brief(session, True)
+    else:
+        announce_resumed(session)
+    ui.current().notice("输入内容回车发送；/tree 会话树，/resume 切换会话，/help 帮助", console.CYAN)
+    ui.current().block("")
+
+
+def apply_branch(state: ChatState) -> None:
+    """发送前把 `/tree` 记下的分叉点落成真正的 leaf。
+
+    选择动作本身不写 jsonl（否则取消就要再写一条回去），真正分叉发生在这里 ——
+    不管消息是原样重发还是改写后发出，位置都一样。
+    """
+    if not state.branch_pending:
+        return
+    parent = state.pending_parent
+    state.pending_parent = None
+    state.branch_pending = False
+    try:
+        state.session.set_leaf(parent)
+    except SessionError as exc:
+        ui.current().notice(f"[无法定位] {exc}", console.RED)
+
+
+def run_plain(state: ChatState) -> None:
+    """行模式：`input()` + 逐行打印。也是非 TTY、--plain、全部单元测试走的路。"""
+    while state.running:
+        prefill = ui.current().consume_prefill()
+        try:
+            user_input = input(console.colorize("你 > ", console.GREEN)).strip()
+        except (KeyboardInterrupt, EOFError):
+            print()
+            break
+
+        if not user_input and prefill is not None:
+            user_input = prefill.strip()
+
+        if not user_input:
+            continue
+
+        if not user_input.startswith("/"):
+            apply_branch(state)
+            try:
+                do_turn(state.session, user_input)
+            except Exception as exc:
+                ui.current().notice(f"[错误] {exc}", console.RED)
+            ui.current().block("")
+            continue
+
+        parts = user_input.split(maxsplit=1)
+        cmd = parts[0]
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        state = dispatch(state, cmd, arg)
+
+
+def run_tui(state: ChatState) -> None:
+    """全屏模式：帧循环 + 网络在 worker 线程 + 落盘留在主线程。"""
+    from queue import Empty, Queue
+    import threading
+
+    from chatcli.tui import adapter as tui_adapter
+    from chatcli.tui.adapter import Exit, Interrupt, Submit, ToggleTree
+    from chatcli.tui.editor import Completion
+    from chatcli.tui.app import StatusInfo
+
+    session = state.session
+    results: Queue = Queue()
+    cancel = threading.Event()
+
+    def status() -> StatusInfo:
+        thinking = "思考开" if sampling.thinking() else "思考关"
+        count, chars = context_info(session)
+        return StatusInfo(
+            left=f"{config.MODEL} · {thinking}",
+            middle=f"上下文 {count} 条 / {chars} 字",
+            right="生成中…" if tui.busy else "",
+        )
+
+    tui = tui_adapter.TuiUI(
+        commands=[Completion(name, desc) for name, desc in COMMAND_HINTS],
+        status_provider=status,
+    )
+    ui.set_current(tui)
+    tui.start()
+    try:
+        print_header(state.session, False)
+
+        def start_turn(text: str) -> None:
+            parent, user_entry, messages = begin_turn(session, text)
+            tui.message("user", text)
+            tui.set_busy(True)
+            cancel.clear()
+            api.set_cancel(cancel)
+
+            def worker() -> None:
+                results.put((parent, user_entry, run_turn(messages)))
+
+            threading.Thread(target=worker, name="turn", daemon=True).start()
+
+        def handle(event) -> None:
+            nonlocal state
+            if isinstance(event, Interrupt):
+                cancel.set()
+                tui.flash("正在中断…")
+                return
+            if isinstance(event, Exit):
+                state.running = False
+                tui.quit()
+                return
+            if isinstance(event, ToggleTree):
+                # Esc = 开关会话树。走的就是 /tree 那条路（浮层在 choose() 里阻塞）
+                try:
+                    state = dispatch(state, "/tree", "")
+                except Exception as exc:
+                    tui.notice(f"[错误] {exc}", console.RED)
+                return
+            if isinstance(event, Submit):
+                text = event.text
+                if tui.busy:
+                    tui.flash("正在生成中，等本轮结束或按 Ctrl+C 中断")
+                    return
+                if text.startswith("/"):
+                    parts = text.split(maxsplit=1)
+                    cmd = parts[0]
+                    arg = parts[1].strip() if len(parts) > 1 else ""
+                    try:
+                        state = dispatch(state, cmd, arg)
+                    except NotImplementedError as exc:
+                        tui.notice(f"[提示] {exc}", console.YELLOW)
+                    except Exception as exc:
+                        tui.notice(f"[错误] {exc}", console.RED)
+                    if not state.running:
+                        tui.quit()
+                    return
+                try:
+                    apply_branch(state)
+                    start_turn(text)
+                except Exception as exc:
+                    tui.notice(f"[错误] {exc}", console.RED)
+
+        def on_tick() -> None:
+            nonlocal state
+            while True:
+                try:
+                    parent, user_entry, result = results.get_nowait()
+                except Empty:
+                    return
+                try:
+                    finish_turn(session, parent, user_entry, result)
+                except Exception as exc:
+                    tui.notice(f"[错误] {exc}", console.RED)
+                tui.set_busy(False)
+
+        tui.run(handle, on_tick=on_tick)
+    finally:
+        api.set_cancel(None)
+        print_resume_hint(state.session)
+        tui.stop()
+
+
 def main(argv: list[str] | None = None) -> int:
     console.setup()
     args = parse_args(argv)
@@ -116,63 +289,15 @@ def main(argv: list[str] | None = None) -> int:
     if session is None:
         return 0
 
-    print(console.colorize(f"模型 {config.MODEL}  ·  {config.BASE_URL}", console.CYAN))
-    if is_new:
-        print_session_brief(session, True)
-    else:
-        announce_resumed(session)
-    print(console.colorize("输入内容回车发送；/tree 会话树，/resume 切换会话，/help 帮助", console.CYAN))
-    print()
-
     state = ChatState(session)
+    use_tui = not args.plain and stdin_is_tty()
 
-    while state.running:
-        label = "你(重发) > " if state.pending is not None else "你 > "
-        try:
-            user_input = input(console.colorize(label, console.GREEN)).strip()
-        except KeyboardInterrupt:
-            if state.pending is not None:
-                state.session.set_leaf(state.pending["old_leaf"])
-                state.pending = None
-                print(console.colorize("\n[已取消重发]", console.CYAN))
-                continue
-            print()
-            break
-        except EOFError:
-            print()
-            break
+    if use_tui:
+        run_tui(state)
+        return 0
 
-        if state.pending is not None:
-            if user_input == "/cancel":
-                state.session.set_leaf(state.pending["old_leaf"])
-                state.pending = None
-                print(console.colorize("[已取消重发]", console.CYAN))
-                continue
-            text = state.pending["text"] if not user_input else user_input
-            state.pending = None
-            try:
-                do_turn(state.session, text)
-            except Exception as exc:
-                print(console.colorize(f"[错误] {exc}", console.RED))
-            print()
-            continue
-
-        if not user_input:
-            continue
-
-        if not user_input.startswith("/"):
-            try:
-                do_turn(state.session, user_input)
-            except Exception as exc:
-                print(console.colorize(f"[错误] {exc}", console.RED))
-            print()
-            continue
-
-        parts = user_input.split(maxsplit=1)
-        cmd = parts[0]
-        arg = parts[1].strip() if len(parts) > 1 else ""
-        state = dispatch(state, cmd, arg)
-
+    print_header(state.session, is_new)
+    run_plain(state)
     print_resume_hint(state.session)
     return 0
 

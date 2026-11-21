@@ -10,16 +10,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import config, console, sampling
+from . import config, console, sampling, ui
 from .export import write_branch_markdown
 from .sessions import Session, SessionError, pick_session
-from .transcript import announce_resumed, print_session_info, print_transcript
-from .tree import handle_tree
+from .transcript import announce_resumed, print_session_info
+from .tree import NO_BRANCH, handle_tree
 
 HELP_TEXT = """\
 /exit            退出
-/tree [u|编号]   显示会话树并切换分支（u = 只看 user 消息）
-/history [N]     回放当前分支的历史消息（正文与思考全量，N = 只看最近 N 条）
+/tree [u]        会话树：↑↓ 选择、Enter 确认、u 只看 user、Esc 关闭（也可 /tree <编号> 直接跳）
 /export          把当前分支的对话导出成 md（正文，不含思考）
 /new             新开一个会话（当前会话保留，可 /resume 找回）
 /clone           把当前分支复制成新会话（原会话保留）
@@ -31,19 +30,46 @@ HELP_TEXT = """\
 /preset [名字]   列出/切换采样预设（think / think-code / instruct / instruct-reason）
 /reset           清掉 /set 覆盖，回到预设值
 /think on|off    开关思考模式（切换思考/非思考）
-/cancel          仅在“重发/替换”流程中有效，取消并恢复原位置
 /help            显示本帮助
 
+选中 user 节点会把原文放进输入区；**发送时**才从它的父节点分叉。
 注意：/set 的调整会随下一次回答存档，继续会话时自动恢复。不要用两个进程写同一会话。
 """
+
+# 输入区 `/` 补全用的命令表（与 HELP_TEXT 保持一致，只多不少）
+COMMAND_HINTS: list[tuple[str, str]] = [
+    ("/exit", "退出"),
+    ("/tree", "会话树：上下选择、u 只看 user、Esc 关闭"),
+    ("/export", "导出当前分支为 md"),
+    ("/new", "新开会话"),
+    ("/clone", "复制当前分支为新会话"),
+    ("/resume", "列出已保存会话并切换"),
+    ("/session", "当前会话信息"),
+    ("/system", "显示存档的系统提示词"),
+    ("/params", "当前采样参数"),
+    ("/set", "改采样参数，如 /set temperature=0.9"),
+    ("/preset", "列出/切换采样预设"),
+    ("/reset", "清掉 /set 覆盖"),
+    ("/think", "开关思考模式 on|off"),
+    ("/help", "显示帮助"),
+]
 
 
 @dataclass
 class ChatState:
-    """REPL 的可变状态：当前会话、待重发内容、是否继续运行。"""
+    """REPL 的可变状态：当前会话、待分叉点、是否继续运行。
+
+    `branch_pending` + `pending_parent` 只由 `/tree` 选中 user 节点时设置：发送下一条
+    消息前先把 leaf 指过去，这样新消息就会成为那条老消息的兄弟。它刻意不是“模式”：
+    不换提示符、不改变命令集，也不需要在取消时回滚什么。
+
+    为什么需要一个独立布尔：分叉到“空起点”时父节点就是 `None`，光看 `pending_parent`
+    区分不了“没有分叉”和“分叉到空起点”。
+    """
 
     session: Session
-    pending: dict | None = None
+    pending_parent: str | None = None
+    branch_pending: bool = False
     running: bool = True
 
 
@@ -54,49 +80,44 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         return state
 
     if cmd == "/help":
-        print(HELP_TEXT.rstrip())
+        ui.current().block(HELP_TEXT.rstrip())
         return state
 
     if cmd == "/new":
         try:
             new_session = Session.create(config.load_system_prompt())
         except SystemExit as exc:
-            print(console.colorize(f"[无法新建] {exc}", console.RED))
+            ui.current().notice(f"[无法新建] {exc}", console.RED)
             return state
         state.session = new_session
-        state.pending = None
-        print(
-            console.colorize(
-                f"[新会话] {new_session.id}（尚未保存） · 预设 {sampling.current_preset()} · "
-                f"思考 {'开' if sampling.thinking() else '关'}",
-                console.CYAN,
-            )
+        # 换会话必须把待分叉点一并清掉：旧会话的节点 id 在新会话里可能根本不存在
+        state.pending_parent = None
+        state.branch_pending = False
+        ui.current().notice(
+            f"[新会话] {new_session.id}（尚未保存） · 预设 {sampling.current_preset()} · "
+            f"思考 {'开' if sampling.thinking() else '关'}",
+            console.CYAN,
         )
         return state
 
     if cmd == "/clone":
         if arg:
-            print(
-                console.colorize(
-                    f"[用法] /clone 不接受参数：复制当前整条活动分支到新会话　收到 {arg!r}",
-                    console.CYAN,
-                )
+            ui.current().notice(
+                f"[用法] /clone 不接受参数：复制当前整条活动分支到新会话　收到 {arg!r}", console.CYAN
             )
             return state
         try:
             cloned = Session.clone_branch(state.session)
         except SessionError as exc:
-            print(console.colorize(f"[无法克隆] {exc}", console.RED))
+            ui.current().notice(f"[无法克隆] {exc}", console.RED)
             return state
         source_id = state.session.id
         state.session = cloned
-        state.pending = None
+        state.pending_parent = None
+        state.branch_pending = False
         name = cloned.path.name if cloned.path else "未保存"
-        print(
-            console.colorize(
-                f"[已克隆] {cloned.id} ← {source_id} · {len(cloned.entries)} 条 · {name}",
-                console.CYAN,
-            )
+        ui.current().notice(
+            f"[已克隆] {cloned.id} ← {source_id} · {len(cloned.entries)} 条 · {name}", console.CYAN
         )
         return state
 
@@ -105,29 +126,21 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         if picked is None:
             return state
         state.session = picked
-        state.pending = None
+        state.pending_parent = None
+        state.branch_pending = False
         announce_resumed(state.session)
-        return state
-
-    if cmd == "/history":
-        if not arg:
-            print_transcript(state.session)
-        elif arg.isdigit():
-            print_transcript(state.session, last=int(arg))
-        else:
-            print(console.colorize(f"[用法] /history [N]（正文与思考总是全量）　收到 {arg!r}", console.CYAN))
         return state
 
     if cmd == "/export":
         if arg:
-            print(console.colorize(f"[用法] /export 不接受参数　收到 {arg!r}", console.CYAN))
+            ui.current().notice(f"[用法] /export 不接受参数　收到 {arg!r}", console.CYAN)
             return state
         try:
             path, count = write_branch_markdown(state.session)
         except SessionError as exc:
-            print(console.colorize(f"[无法导出] {exc}", console.RED))
+            ui.current().notice(f"[无法导出] {exc}", console.RED)
             return state
-        print(console.colorize(f"[已导出] {count} 条消息 · {path}", console.CYAN))
+        ui.current().notice(f"[已导出] {count} 条消息 · {path}", console.CYAN)
         return state
 
     if cmd == "/session":
@@ -135,7 +148,7 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         return state
 
     if cmd == "/system":
-        print(state.session.system_prompt)
+        ui.current().block(state.session.system_prompt)
         return state
 
     if cmd == "/params":
@@ -150,20 +163,18 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         if arg:
             sampling.apply_preset(arg)
         else:
-            print(console.colorize("预设：", console.CYAN))
+            lines = [console.colorize("预设：", console.CYAN)]
             for key, params in sampling.SAMPLING_PRESETS.items():
                 flag = " ←当前" if key == sampling.current_preset() else ""
-                print(f"  {key:<16}{sampling.compact_sampling(params)}{flag}")
+                lines.append(f"  {key:<16}{sampling.compact_sampling(params)}{flag}")
+            ui.current().block("\n".join(lines))
         return state
 
     if cmd == "/reset":
         sampling.clear_overrides()
-        print(
-            console.colorize(
-                f"[已还原预设] {sampling.current_preset()}："
-                f"{sampling.compact_sampling(sampling.active())}",
-                console.CYAN,
-            )
+        ui.current().notice(
+            f"[已还原预设] {sampling.current_preset()}：{sampling.compact_sampling(sampling.active())}",
+            console.CYAN,
         )
         return state
 
@@ -172,12 +183,10 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         return state
 
     if cmd == "/tree":
-        state.pending = handle_tree(state.session, arg)
+        parent = handle_tree(state.session, arg)
+        state.branch_pending = parent is not NO_BRANCH
+        state.pending_parent = None if parent is NO_BRANCH else parent  # type: ignore[assignment]
         return state
 
-    if cmd == "/cancel":
-        print(console.colorize("[提示] 当前没有待取消的重发流程", console.CYAN))
-        return state
-
-    print(console.colorize(f"[未知命令] {cmd}（/help 查看可用命令）", console.RED))
+    ui.current().notice(f"[未知命令] {cmd}（/help 查看可用命令）", console.RED)
     return state

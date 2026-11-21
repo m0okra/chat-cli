@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from . import config, console, sampling
+from . import config, console, sampling, ui
 from .session_info import (
     context_info,
     count_branches,
@@ -13,26 +13,24 @@ from .session_info import (
     session_tokens,
 )
 from .sessions import Session, fmt_iso
-from .turn import print_stats
+from .turn import stats_text
 
 
-def _print_replayed_turn(message: dict) -> None:
-    """按正常对话的样式回放一条 assistant 消息：思考全文 + [回答] + 统计行。"""
+def _replayed_turn_text(message: dict) -> str:
+    """把一条 assistant 消息（含统计行）拼成可直接进转录区的文本。"""
     content = (message.get("content") or "").rstrip("\n")
     reasoning = message.get("reasoning") or ""
-
+    lines: list[str] = []
     if reasoning and config.SHOW_REASONING:
-        print(
-            console.colorize("[思考] ", console.YELLOW)
-            + console.colorize(reasoning, console.DIM)
-        )
+        lines.append(console.colorize("[思考] ", console.YELLOW) + console.colorize(reasoning, console.DIM))
     if content:
-        print(console.colorize("[回答] ", console.GREEN) + content)
+        lines.append(console.colorize("[回答] ", console.GREEN) + content)
     else:
-        print(console.colorize("[回答] ", console.GREEN) + console.colorize("（空，未进入上下文）", console.DIM))
-
+        lines.append(
+            console.colorize("[回答] ", console.GREEN) + console.colorize("（空，未进入上下文）", console.DIM)
+        )
     timings = message.get("timings") or {}
-    print_stats(
+    stats = stats_text(
         {
             "elapsed": timings.get("elapsed"),
             "ttft": timings.get("ttft"),
@@ -41,8 +39,16 @@ def _print_replayed_turn(message: dict) -> None:
             "usage": message.get("usage") or {},
         }
     )
+    if stats:
+        lines.append(console.colorize(stats, console.CYAN))
     if message.get("status"):
-        print(console.colorize("[已中断] 该轮已从上下文回退，记录仅存档（/tree 可找回）", console.RED))
+        lines.append(console.colorize("[已中断] 该轮已从上下文回退，记录仅存档（/tree 可找回）", console.RED))
+    return "\n".join(lines)
+
+
+def _print_replayed_turn(message: dict) -> None:
+    """回放一条 assistant 消息（单条）。"""
+    ui.current().block(_replayed_turn_text(message))
 
 
 def print_transcript(session: Session, last: int = 0) -> None:
@@ -59,29 +65,31 @@ def print_transcript(session: Session, last: int = 0) -> None:
     if last > 0:
         rows = rows[-last:]
     if not rows:
-        print(console.colorize("[历史] 当前分支还没有消息", console.CYAN))
+        ui.current().notice("[历史] 当前分支还没有消息", console.CYAN)
         return
 
     context_count, context_chars = context_info(session)
     title = "历史记录（当前分支" + (f"，最近 {len(rows)} 条" if last > 0 else "") + "）"
-    print(console.colorize(f"{title} · 上下文 {context_count} 条 / {context_chars} 字", console.CYAN))
-    print(console.colorize("─" * 60, console.DIM))
-
+    lines = [
+        console.colorize(f"{title} · 上下文 {context_count} 条 / {context_chars} 字", console.CYAN),
+        console.colorize("─" * 60, console.DIM),
+    ]
     for entry in rows:
         if entry.get("type") == "error":
             body = str(entry.get("message") or "")
-            print(console.colorize("[错误] ", console.RED) + console.colorize(body, console.RED))
-            print()
+            lines.append(console.colorize("[错误] ", console.RED) + console.colorize(body, console.RED))
+            lines.append("")
             continue
 
         message = entry.get("message") or {}
         if message.get("role") == "user":
             content = (message.get("content") or "").rstrip("\n")
-            print(console.colorize("你 > ", console.GREEN) + content)
+            lines.append(console.colorize("你 > ", console.GREEN) + content)
             continue
 
-        _print_replayed_turn(message)
-        print()
+        lines.append(_replayed_turn_text(message))
+        lines.append("")
+    ui.current().block("\n".join(lines))
 
 
 def _sampling_line() -> str:
@@ -92,8 +100,9 @@ def _sampling_line() -> str:
 
 
 def print_session_brief(session: Session, is_new: bool) -> None:
+    lines: list[str] = []
     if is_new:
-        print(
+        lines.append(
             console.colorize(
                 f"会话 新会话 {session.id}（尚未保存） · 提示词存档 {len(session.system_prompt)} 字",
                 console.CYAN,
@@ -101,26 +110,27 @@ def print_session_brief(session: Session, is_new: bool) -> None:
         )
     else:
         name = session.path.name if session.path else "未保存"
-        print(
+        lines.append(
             console.colorize(
                 f"会话 {session.id} · {fmt_iso(session.header.get('timestamp'))} · {name}",
                 console.CYAN,
             )
         )
-        print(
+        lines.append(
             console.colorize(
                 f"提示词 存档 {len(session.system_prompt)} 字 · {prompt_status(session)}",
                 console.CYAN,
             )
         )
-    print(console.colorize(f"采样 {_sampling_line()}", console.CYAN))
+    lines.append(console.colorize(f"采样 {_sampling_line()}", console.CYAN))
+    ui.current().block("\n".join(lines))
 
 
 def announce_resumed(session: Session) -> None:
     """继续/切换会话后的开场：恢复采样设置、会话摘要、历史正文。"""
     snapshot = restore_sampling(session)
     if snapshot:
-        print(console.colorize(f"已恢复上次设置：{_sampling_line()}", console.CYAN))
+        ui.current().notice(f"已恢复上次设置：{_sampling_line()}", console.CYAN)
     print_session_brief(session, False)
     print_transcript(session)
 
@@ -133,7 +143,7 @@ def print_resume_hint(session: Session) -> None:
     """
     if session.path is None:
         return
-    print(
+    ui.current().notice(
         console.colorize("[继续本会话] ", console.CYAN)
         + console.colorize("在启动参数后加上", console.DIM)
         + console.colorize(f" -s {session.id}", console.CYAN)
@@ -145,26 +155,27 @@ def print_session_info(session: Session) -> None:
     total_messages = sum(1 for e in session.entries if e.get("type") == "message")
     prompt_tokens, completion_tokens, total_tokens = session_tokens(session)
 
-    print(console.colorize("会话信息", console.CYAN))
-    print(f"  id      {session.id}")
+    lines = [console.colorize("会话信息", console.CYAN)]
+    lines.append(f"  id      {session.id}")
     parent_id = session.header.get("parent_session")
     if parent_id:
-        print(f"  来自    {parent_id}")
-    print(f"  创建    {fmt_iso(session.header.get('timestamp'))}")
-    print(f"  文件    {session.path if session.path else '(未保存：还没有消息)'}")
-    print(
+        lines.append(f"  来自    {parent_id}")
+    lines.append(f"  创建    {fmt_iso(session.header.get('timestamp'))}")
+    lines.append(f"  文件    {session.path if session.path else '(未保存：还没有消息)'}")
+    lines.append(
         f"  消息    {total_messages} 条（上下文 {context_count} 条 / {context_chars} 字）"
         f" · 分支 {count_branches(session)}"
     )
     if prompt_tokens or completion_tokens or total_tokens:
-        print(f"  tokens  {prompt_tokens}+{completion_tokens}={total_tokens}")
-    print(f"  提示词  存档 {len(session.system_prompt)} 字 · {prompt_status(session)}")
+        lines.append(f"  tokens  {prompt_tokens}+{completion_tokens}={total_tokens}")
+    lines.append(f"  提示词  存档 {len(session.system_prompt)} 字 · {prompt_status(session)}")
 
     snapshot = last_sampling(session)
     if snapshot:
         thinking = snapshot.get("thinking", True)
         effective = snapshot.get("effective") or {}
-        print(
+        lines.append(
             f"  上次采样 预设 {snapshot.get('preset')} · 思考 {'开' if thinking else '关'}"
             + (f" · {sampling.compact_sampling(effective)}" if effective else "")
         )
+    ui.current().block("\n".join(lines))

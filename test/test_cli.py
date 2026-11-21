@@ -382,11 +382,40 @@ class TreeNavigationTests(ChatTestBase):
         self.assertIsNone(messages[2]["parentId"])
 
     def test_tree_user_cancel_restores_leaf(self) -> None:
+        """新语义：选中 user 只预填，leaf 全程不变，所以不需要“恢复”。"""
         self.run_cli(["第一句", "/exit"])
-        self.run_cli(["/tree", "1", "/cancel", "/exit"], argv=["--continue"])
+        before = self.leaves()
+        self.run_cli(["/tree", "1", "/exit"], argv=["--continue"])
 
         self.assertEqual(len(self.messages()), 2)
-        self.assertEqual(self.leaves()[-1]["targetId"], "2")
+        self.assertEqual(self.leaves(), before)  # 没有任何新的 leaf 记录
+
+    def test_tree_user_prefill_is_not_persisted_until_sent(self) -> None:
+        """预填后直接退出：输入区里那行字不应被当成消息写进会话。"""
+        self.run_cli(["第一句", "/exit"])
+        self.run_cli(["/tree", "1", "/exit"], argv=["--continue"])
+        self.assertEqual(len(self.messages()), 2)
+
+    def test_switching_session_clears_pending_branch(self) -> None:
+        """回归：/new 之后旧会话布下的分叉点不能招到新会话上。"""
+        self.run_cli(["第一句", "/exit"])
+        self.run_cli(["/tree", "1", "/new", "新会话首句", "/exit"], argv=["--continue"])
+
+        # /new 会再开一个文件，所以不能只拿 only_session()，得找出装「新会话首句」的那个
+        target = None
+        for path in self.session_files():
+            if "新会话首句" in path.read_text(encoding="utf-8"):
+                target = path
+        self.assertIsNotNone(target)
+        session = sessions.load_session(target)
+        users = [
+            e for e in session.entries
+            if e.get("type") == "message" and e["message"]["role"] == "user"
+        ]
+        self.assertTrue(users)
+        # 布下的分叉点指向旧会话的根（None），如果没清就会在写 user 消息时被 set_leaf 应用
+        self.assertIsNone(users[0].get("parentId"), users[0])
+        self.assertFalse(any(e.get("type") == "leaf" for e in session.entries))
 
     def test_tree_zero_starts_new_root(self) -> None:
         self.run_cli(["第一句", "/exit"])
@@ -498,38 +527,6 @@ class HistoryReplayTests(ChatTestBase):
         self.assertEqual(code, 0)
         self.assertIn("历史记录（当前分支）", out)
         self.assertIn("第一句", out)
-
-    def test_history_prints_full_body(self) -> None:
-        long_answer = "答" * 1000
-
-        def long_stream(messages):
-            yield "content", long_answer
-            yield "finish", "stop"
-
-        api.stream_chat = long_stream
-        self.run_cli(["问题", "/exit"])
-
-        _, out = self.run_cli(["/history", "/exit"], argv=["--continue"])
-        self.assertIn(long_answer, out)
-        self.assertNotIn("已截断", out)
-
-    def test_history_full_is_no_longer_a_keyword(self) -> None:
-        self.run_cli(["问题", "/exit"])
-        _, out = self.run_cli(["/history full", "/exit"], argv=["--continue"])
-        self.assertIn("[用法] /history [N]", out)
-
-    def test_history_last_n(self) -> None:
-        self.run_cli(["甲", "乙", "/exit"])
-        _, out = self.run_cli(["/history 1", "/exit"], argv=["--continue"])
-        self.assertIn("最近 1 条", out)
-        tail = out.split("最近 1 条", 1)[1]
-        self.assertIn("回答内容", tail)
-        self.assertNotIn("甲", tail)
-
-    def test_history_on_fresh_session(self) -> None:
-        code, out = self.run_cli(["/history", "/exit"])
-        self.assertEqual(code, 0)
-        self.assertIn("还没有消息", out)
 
     def test_transcript_marks_interrupted_backtracked_turn(self) -> None:
         def interrupted_stream(messages):
@@ -1004,11 +1001,15 @@ class EntryPointTests(unittest.TestCase):
 
     def test_help_text_lists_every_command(self) -> None:
         for cmd in [
-            "/exit", "/tree", "/history", "/new", "/clone", "/resume", "/session",
-            "/system", "/params", "/set", "/preset", "/reset", "/think", "/cancel",
-            "/help",
+            "/exit", "/tree", "/new", "/clone", "/resume", "/session",
+            "/system", "/params", "/set", "/preset", "/reset", "/think",
+            "/export", "/help",
         ]:
             self.assertIn(cmd, HELP_TEXT)
+
+    def test_help_text_no_longer_mentions_removed_commands(self) -> None:
+        self.assertNotIn("/history", HELP_TEXT)
+        self.assertNotIn("/cancel", HELP_TEXT)
 
 
 if __name__ == "__main__":

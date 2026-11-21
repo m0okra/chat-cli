@@ -1,0 +1,329 @@
+# pi 风格 TUI 改造 · 设计文档
+
+> 状态：**全部里程碑完成**（M0 实测 → M1 抽象层 → M2 渲染 → M3 输入/编辑器 → M4 鼠标选区
+> → M5 浮层与 `/tree` → M6 收尾）。174 个用例全绿，`ruff check` 干净。
+> 新增 `chatcli/ui.py` + `chatcli/tui/`（11 个模块、约 2500 行）与 4 个测试文件；
+> 改造 9 个存量模块。
+> 本文只记录**决策与理由**，实现细节写在代码的模块 docstring 里（和仓库现有风格一致）。
+> 变更任何一条已定决策前，先改这份文档。
+
+---
+
+## 为什么要做
+
+现在的界面是「`print()` 直写 stdout + `input()` 单行读取」的 REPL：
+
+- 终端持有 scrollback，程序看不到也管不了已经滚出去的内容
+- 输入只有一行，粘一段多行文本会当场失控
+- `/tree` 靠「打印编号表 + 手打编号」选择
+- 没有任何鼠标交互，复制要走终端原生选区
+
+目标是把它做成 pi-tui 那种「应用自持视口」的界面，但**不引入任何第三方依赖**：渲染器、输入解析、编辑器、鼠标、剪贴板全部自研。
+
+---
+
+## 0. 环境基线（已实测，不是假设）
+
+| 项 | 值 | 影响 |
+|---|---|---|
+| 终端 | Windows Terminal（`WT_SESSION` 存在，父进程链到 `WindowsTerminal`） | 可按「VT 输入模式 + SGR 鼠标」设计 |
+| 键盘 | WT 不支持 Kitty 键盘协议 | `Shift+Enter` 拿不到，换行用 `Ctrl+J` / `Alt+Enter` |
+| resize | Windows 无 `SIGWINCH` | 每帧 `os.get_terminal_size()` 轮询 |
+| Python | 3.12.2 全局环境，无任何 TUI 库 | 全自研；不执行 `pip install` |
+| 存量 | `chatcli/` 88 处 `print(`、3 处 `input(`、90 个 unittest | 这是迁移账单 |
+
+---
+
+## 1. 总体架构
+
+```
+main.py ── 分发 /命令 ──► ui.py (UI Protocol)
+                              ├── PlainUI   print() / input()，喂测试与非 TTY
+                              └── TuiUI     全屏渲染
+                                    └── tui/
+                                        input.py      读线程 → 事件队列
+                                        editor.py     多行编辑器（T2 档）
+                                        transcript.py 条目模型 + 渲染缓存 + 选区
+                                        panel.py      浮层列表（/tree、/resume 共用）
+                                        clipboard.py  ctypes 读写剪贴板
+                                        screen.py     屏幕缓冲 + 行差分 + 光标
+                                        app.py        帧循环 / 焦点 / 布局 / 浮层合成
+```
+
+**渲染策略**：不做通用组件树。屏幕是写死的四段垂直切分（transcript / 状态行 / 输入区 / 浮层），
+`Component` 级别的抽象只保留到「有个 `render(width) -> list[str]`」为止，不实现 flexbox。
+
+**线程模型**：网络在 worker 线程产出 chunk → 队列；主线程 16ms 一帧，
+`drain 输入 → 消费 chunk → 差分绘制`。中断 = `threading.Event` + `response.close()`。
+`session.append_*` 与文件写入**永远在主线程**，worker 只产文本。
+
+**缓存单位是「消息」而不是「整段」**：每条消息缓存 `(width, lines)`；流式时只让最后一条失效；
+滚动位移不触发任何重排（纯切片）。
+
+**滚动条列永远预留**：转录区排版宽度恒为 `width - 1`。滚动条按需出现，但排版宽度不能跟着变，
+否则一出现滚动条就要全量重排，还会因为“先按 80 列折行、再截到 79 列”而每行丢最后一个字。
+
+---
+
+## 2. 屏幕布局
+
+```
+┌ transcript（吃剩余高度，可滚动，最右 1 列为滚动条）┐
+│ …                                                │
+│ ↓ Jump to latest message   ← 滚离底部时出现在最后一行
+├──────────────────────────────────────────────────┤
+│ 状态行（1 行）                                    │
+├──────────────────────────────────────────────────┤
+│ ────────────────────────────────────────────────  │
+│ > 输入区（1..min(10, H×30%) 行）                  │
+│ ────────────────────────────────────────────────  │
+└──────────────────────────────────────────────────┘
++ /tree 浮层：width=min(100,W-4)，height=min(20,H-4)，居中
+```
+
+状态行内容：左 `模型 · 思考开/关`／中 `上下文 12 条 / 3.4k 字 · 分支 3`／
+右 `↓`（暂停跟随时亮起）+ 3 秒 flash（`已复制 128 字`）。窄屏时按 左→中→右 顺序丢弃。
+
+---
+
+## 3. 键位总表
+
+| 键 | 行为 |
+|---|---|
+| **Esc** | ① 树开着→关树 ② 生成中→中断本轮 ③ 否则→开树 |
+| **Ctrl+C** | ① 生成中→中断 ② 输入框有内容→清空 ③ 空→立即退出（+ resume hint） |
+| **Ctrl+D** | 输入空→退出；有内容→前向删除 |
+| **Enter** | 发送（树开着时=确认选择） |
+| **Ctrl+J / Alt+Enter** | 换行 |
+| **Ctrl+End** | 滚到底并恢复 follow |
+| PgUp / PgDn / Ctrl+Home | 滚动 |
+| 输入区 | ↑↓ 历史（多行时光标优先移动，首行再按才翻历史）、Ctrl+A/E/U/K/W、Ctrl+←/→ 按词移动、Tab 补全 |
+| 树面板 | ↑↓ / PgUp / PgDn / Home / End / Enter / Esc，`u` 切换 user-only |
+
+`Esc` 用「优先级阶梯」而不是「看状态猜」，保证任何时刻按 Esc 的结果唯一。
+代价：**生成中不能开树**（要开先 Ctrl+C 掐掉）。
+
+---
+
+## 4. 数据模型与双后端
+
+transcript 条目只有三种：
+
+```
+Message(role, text, streaming)   用户/助手消息。可原地更新（流式）、按宽度重排
+Block(text)                      一次性多行块。存**未经换行的原始串**，渲染时才重排
+Notice(text, color)              单行提示
+```
+
+`UI` 接口（命令层唯一出口）：
+
+```python
+message(role, text) -> handle            # handle.append(chunk) 流式更新
+block(text)                              # /help /params /system /export 结果
+notice(text, color=DIM)                  # [已导出] / 报错 / 中断提示
+choose(title, rows) -> int | None        # /tree、/resume
+set_input(text)                          # /tree 预填
+clear_transcript()                       # 切分支后重建
+```
+
+**plain 后端的等价规则**（关键）：`set_input` 只记录，下一轮 `input()` 拿到空字符串就用记录值、
+拿到非空就用输入。这与旧 `pending` 状态机的语义**完全等价**（"空回车原样重发 / 有内容改写"），
+所以树相关的两个测试连改都不用改。
+
+非 TTY（管道、重定向、CI）或 `--plain` 时自动走 PlainUI。
+
+**两个实现约定**（M1 定下的，后续不要破坏）：
+
+1. **`stderr` 仍归 `print(file=sys.stderr)`**：它只服务于“UI 还没起来”的场景（参数错误、会话文件损坏警告）。
+   全屏模式下往 stdout 写字会直接污染画面，所以诊断信息只能走 stderr。
+2. **`choose()` 返回 key 而不是下标**：`/tree` 的选择单位是节点 id（行文本里的 `[12]`），
+   `/resume` 的选择单位是会话序号。两者都能与行文本一一对应，用 key 才能让 plain 后端
+   保持“手打编号”的原语义，而 TUI 后端只需返回高亮行的 key。
+
+---
+
+## 5. `/tree` 规格
+
+- 浮层 + 上下选择；默认列全部节点，`u` 在两模式间切换；保留 `[id]` 前缀（对照 jsonl 的唯一线索）；
+  选中行用 `> ` 前缀 + 反显；`●/○` 只表示"是否在活动路径上"，和光标位置是两个维度
+- **user 选中**：只把原文预填进输入区（光标在末尾），**不动 leaf**；按 Enter 发送时才
+  `set_leaf(parent)` 分叉
+- **assistant 选中**：立即 `set_leaf(entry)` + 重建 transcript + 滚到底
+- **error / 中断 / 空回答**：保留 redirect 到父 user 的重发流程，但**行尾标注**
+  `（→ 回退到父 user）`，让"选了 A 却跳到 B"可见
+- **`[0]` 空起点**：`set_leaf(None)`
+
+树形排布逻辑（`tree.py` 的 `_layout`/`_prefix`）保持不变，已有 5 个测试保护。
+
+**连带拆除**：`ChatState.pending`、`/cancel` 命令、`你(重发) >` 提示符、`old_leaf` 记账。
+理由：老 `pending` 是个隐式模式（提示符、命令集都变了），而它存在的唯一原因就是
+`set_leaf` 提前改了状态、必须留一条撤销路径。把 `set_leaf` 推迟到发送那一刻，这些同时消失，
+且 jsonl 里不再出现「改过去又改回来」的两条垃圾 leaf 记录。
+
+**实际落地的形式**：`ChatState` 只剩两个字段 `pending_parent` + `branch_pending`，
+`apply_branch()` 在发送前一刻调 `set_leaf`。为什么要独立布尔：分叉到“空起点”时父节点
+就是 `None`，光看 `pending_parent` 区分不了“没有分叉”和“分叉到空起点”（`tree.NO_BRANCH`
+哨兵就是干这个的）。
+
+**浮层怎么做到“同步调用”**：`TuiUI.choose()` 在调用线程里开一个**嵌套小循环**自己泵输入、
+自己渲染，所以 `tree.py` / `sessions.py` 里那句 `ui.choose(...)` 一行都不用改。
+面板画在屏幕缓冲上（不参与四段布局），关掉后底下的内容原样不动。
+
+---
+
+## 6. 鼠标与剪贴板
+
+开启 `\x1b[?1000h \x1b[?1002h \x1b[?1006h`。**副作用必须认清**：开启后 WT 自己的
+右键粘贴和拖选复制全部失效，事件都转给我们；唯一逃生口是 `Shift+拖`（WT 绕过鼠标上报做原生选区），
+这不需要我们做任何事。
+
+| 操作 | 行为 |
+|---|---|
+| 左键拖选 | 字符级选区（**不做**双击选词） |
+| 松开鼠标 | 立即复制，剥掉 ANSI 与滚动条列，状态行 flash `已复制 N 字` |
+| ~~Ctrl+Shift+C~~ | **做不了**：WT 在 legacy 键盘模式下把它发成 `0x03`，与 Ctrl+C 无法区分。松开即复制已经覆盖了这个需求 |
+| 右键 | 读剪贴板 → 走 bracketed paste 同一路径（>10 行照样折叠成 `[paste #N +M lines]`） |
+| 滚轮 | 3 行/格 |
+| 拖动滚动条 | 按比例滚动；点轨道翻页 |
+| 拖到边缘 | 60ms timer 持续自动滚 |
+
+选区的实现要点：坐标是**转录区绝对行列**（列按显示列），高亮用 `slice_cells` 取“起始列落在区间内”的字符，
+所以双宽字符不会被排除在选意外（鼠标拖到“中”上就要整个“中”被选中）。高亮前先 `strip_ansi`：
+行内自带的 `\x1b[0m` 会把反显一起复位——和浮层选中行是同一个坑。
+
+剪贴板一律走 `ctypes`（`CF_UNICODETEXT`），不用 OSC 52：OSC 52 在 WT 上能不能写是版本相关，
+写完读不回来、无法验证、有长度上限、过 conpty 还可能被截断。
+
+**SGR 鼠标的三条实测约定**（来自 `_probe/probe-log.txt`，不要凭记忆写）：
+
+1. 坐标是 **1-based**：`\x1b[<0;45;26M` 是第 45 列第 26 行，用前必须 `-1`。
+2. 松开发小写 `m`，且**带原按键号**：`\x1b[<2;45;26m` 才是右键松开。
+3. 滚轮是按键 64/65 加 `M`，**没有松开事件**；`?1002h` 下悬停不产生任何字节能（故意的，否则鼠标一划过就刷屏）。
+
+---
+
+## 7. 删除 / 改写清单
+
+| 项 | 处理 |
+|---|---|
+| `ChatState.pending`、`/cancel`、`你(重发) >` | 删除 |
+| `/history` | **删除**（老代码残留：当年 `/resume` 不重放历史才需要它手动看）。`print_transcript()` 保留，`announce_resumed()` 还在用 |
+| `test_tree_user_cancel_restores_leaf` | 改语义：leaf 全程不变（不再是"恢复了"） |
+| `test_help` | 去掉 `/history`、`/cancel` 两行 |
+| `HistoryReplayTests` 里 4 个直接打 `/history` 的用例 | 删除 |
+| `main.py` 的 `while input()` | 换成分发到 `PlainUI` / `TuiUI` |
+
+---
+
+## 8. 明确不做
+
+ASCII logo · markdown 渲染 · 思考折叠 · `@` 文件补全 · 图片/附件 · 主题系统 ·
+Kitty 协议协商 · OSC 52 兜底 · 跨会话输入历史持久化 · 顶部标题栏 · 输入框来源标注 ·
+双击选词 · 树面板增量过滤
+
+---
+
+## 9. 里程碑
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| **M0** | 控制台能力探针：VT 输入模式、ALT screen、鼠标上报、WT 版本 | 确认 SGR 鼠标 / bracketed paste / `Ctrl+End`(`\x1b[1;5F`) 可达。**不过就回来改方案** |
+| M1 | `ui.py` + `PlainUI`，88 处 print 全套改造 | 现有 90 个测试全绿，界面一行没变 |
+| M2 | `screen.py` + `app.py` + transcript 渲染 + 帧循环 + 状态行 | 静态画面正确，滚动/差分正确 |
+| M3 | `editor.py`（T2）+ 输入队列 + 流式 `message.append` | 能真正对话，Ctrl+C 中断可用 || M4 | 鼠标选区、滚动条、Ctrl+End、剪贴板 | 需求 2、3 达成 |
+| M5 | `panel.py` + `/tree` 新语义 + `/resume` 共用 | 需求 4、5 达成 |
+| M6 | 退出重打 transcript、`FakeTerminal` 黄金测试、`--plain` | 收尾 |
+
+**验证手段**：`FakeTerminal`（`write()` 收集、尺寸固定、预置按键字节流）+ 6~8 个黄金场景测试
+（初始布局、流式追加、滚到顶/底、滚动条出现、树浮层开关、选中 user 预填、Ctrl+End 回底、
+窄屏 CJK 换行）。只断言"第 N 行含什么 / 总行数 / 光标行列"，不做逐像素快照。
+
+---
+
+## 11. M3 实现记录（线程与落盘边界）
+
+```
+按键：读线程 → 队列 → 主线程 _pump_input → Editor → Submit
+网络：主线程 begin_turn（写 user 消息 + 拼请求）→ worker run_turn（只产出 chunk）
+落盘：worker 把结果丢进队列 → 主线程 on_tick 里 finish_turn（写 assistant 消息 / 回退 leaf）
+```
+
+为什么要这么切：`/tree` 读的是会话内存状态，如果 worker 在写 jsonl 的同时用户开了树，
+就可能读到半截。所以 **worker 只碰文本，不碰会话**。
+
+中断：`api.set_cancel(Event)` + `_check_cancel()` 在 SSE 循环里检查，抛出 `ApiCancelled`，
+`run_turn` 拿它当 interrupted（与 KeyboardInterrupt 同一条分支）。用模块级信号而不是参数，
+是因为单元测试替换 `api.stream_chat` 用的是单参数假实现。
+
+已知缺口（M5 补齐）：`TuiUI.choose()` 直接抛 `NotImplementedError`，所以 TUI 下 `/tree`
+与 `/resume` 会提示“暂未接入”。
+
+### 11.1 真终端验证后修掉的问题
+
+| 现象 | 根因 | 修法 |
+|---|---|---|
+| 流式时看不到 `▍` | `TuiUI.message()` 无条件 `finish()`，条目一创建就不是 streaming | 只有带完整文本时才 finish |
+| 流式时 Ctrl+C 无效 | 自检假流派不查取消信号；按键也没及时反馈 | 假流派每字查 `api.is_cancelled()`；按下即 flash |
+| PgUp/PgDn 只滚 3 行 | 当成 `Scroll(±1)` 后被乘 3 | `App.scroll_page()`，页高 = 转录区高 − 2 |
+| `/` 补全继续打字不重置 | 文本插入分支提前 return | 文本/粘贴两条路径都重置 |
+| 右键只生效一次，第二次 access violation | `ctypes.WinDLL` 每次新建对象，`_ready` 标志跳过了签名设置 → `GlobalLock.restype` 退回 32 位 `c_int` | 模块级缓存 `(k32, u32)`；所有入口吞异常 |
+| 拖窗口不立即重排 | 帧循环只在“脏”时重绘 | 每帧比对 `terminal.size()` |
+| Esc 呼不出会话树 | `ToggleTree` 事件存在，但 main 里依旧是“暂未接入”占位 | 直接 `dispatch(state, "/tree", "")` |
+| 树里选中行只反显一部分 | 行内自带的 `\x1b[0m` 把反显一起复位 | 选中行先 `strip_ansi` 再反显（选区高亮同理） |
+| 选区开头/末尾的双宽字消失 | `slice_cells` 用的是“起始列在区间内”，落在双宽字右半列就丢掉整个字 | 改成**重叠**语义；高亮改成单遍走 token，不再三段拼接 |
+| 高亮时选区右侧的字消失 | 同上：用 `low + 宽度(选中段)` 算后段起点，而重叠语义下选中段宽度可能大于 `high - low` | 同上 |
+| 思考内容内部换行后从 DIM 变成默认色 | `wrap()` 按 `\\n` 分段时每段重新开一份样式状态，第二段拿不到第一段的 `\\x1b[2m`；而且“一行以内”的快速路径直接 return，根本没更新样式状态 | 把 `active` 提到 `wrap()` 层面跨段传递；快速路径补 `_sync_active()`。影响的不只是思考，`/resume` 回放、带颜色的多行块都一并修好 |
+| 拖滚动条会选中正文 | 用“指针当前是否在滚动条列”判断手势，拖离那一列就变成拖选 | press 时记手势（`scrollbar` / `selection`），drag/release 全按手势走 |
+| 输入区上下横线偶尔消失 | ① 编辑器没限制自身高度（长输入 + 补全列表）→ `App` 从**末尾**截断，正好截掉下边框；② 浮层按整屏居中，小终端 + 长树会压到状态行与输入区 | ① 编辑器限制到 `rows - 3`；② 浮层只在**转录区高度内**合成，面板高度上限 `height - 1` |
+
+另外给输入处理加了兑错：单个事件抛异常只出一条 `[界面错误]`，不再终止进程（
+这一条是 access violation 那次暴露的：一个按键 bug 不该让整个会话丢失）。
+
+## 12. 落地结果（M6 收尾）
+
+### 新增
+
+| 文件 | 行数 | 职责 |
+|---|---|---|
+| `chatcli/ui.py` | 212 | `UI` 协议 + `PlainUI` + 当前后端注册 |
+| `chatcli/tui/text.py` | 235 | 显示宽度 / 截断 / 折行 / 按列切片（`slice_cells` 重叠语义） |
+| `chatcli/tui/terminal.py` | 352 | `ProcessTerminal` + `FakeTerminal`（迷你 VT 模拟器） |
+| `chatcli/tui/screen.py` | 118 | 屏幕缓冲 + 行差分 + 同步输出 |
+| `chatcli/tui/input.py` | 311 | 读线程 + 序列切分 + 按键分类 + SGR 鼠标 |
+| `chatcli/tui/editor.py` | 438 | 多行输入区（T2 档） |
+| `chatcli/tui/transcript.py` | 190 | 三种条目 + 按宽度重排 + 增量重建 |
+| `chatcli/tui/panel.py` | 167 | 浮层列表（`/tree`、`/resume`） |
+| `chatcli/tui/app.py` | 456 | 四段布局 + 帧渲染 + 滚动/滚动条/选区 |
+| `chatcli/tui/clipboard.py` | 129 | Windows 剪贴板（ctypes） |
+| `chatcli/tui/adapter.py` | 381 | `TuiUI` + 帧循环 + 阻塞式 `choose()` |
+
+测试：`test_tui.py`（宽度/假终端/差分）、`test_tui_app.py`（画面黄金断言）、
+`test_tui_input.py`（输入解析/编辑器/浮层/选区）、`test_tui_integration.py`（`run_tui` 端到端）。
+
+### 改动的存量模块
+
+`main.py`（双路径 + `--plain` + `apply_branch`）、`chatcli/api.py`（取消信号）、
+`chatcli/commands.py`（去 `pending`、删 `/history` `/cancel`）、`chatcli/tree.py`（预填语义 + `NO_BRANCH`）、
+`chatcli/transcript.py`、`chatcli/turn.py`（拆 begin/finish）、`chatcli/sampling.py`、`chatcli/sessions.py`。
+
+### 不再使用而删掉的
+
+`tree.print_tree`、`text.wrap_ansi_lines`、`ChatState.pending`、`old_leaf` 记账、`/cancel`、`/history`。
+
+### 已知限制
+
+1. `Ctrl+Shift+C` 重新复制 —— WT legacy 键盘模式下与 `Ctrl+C` 同为 `0x03`，无法区分（已弃）。
+2. 全屏模式接管了鼠标，WT 自己的拖选/右键菜单失效；`Shift+拖` 仍可绕过。
+3. 备份：界面不可用时用 `--plain` 或 `PI_TUI_PLAIN=1` 回行模式。
+
+## 13. 残留风险
+
+1. ~~VT 输入 / SGR 鼠标 / bracketed paste 能否收到~~ **已实测通过**（M0，Windows Terminal）：
+   `\x1b[1;5F`（Ctrl+End）、`\x1b[<0;45;26M`／`m`（左键）、`\x1b[<64;...M`（滚轮）、
+   `\x1b[<2;...M`／`m`（右键）、`\x1b[200~…\x1b[201~`（粘贴）全部到齐。
+   悬停静默是 `?1002h` 的正确行为。
+2. 长回答流式时「整条消息重排」的耗时：**已实测**（120×40，200 条历史）：
+   稳态 4.1ms/帧、流式（末条 3400 字）4.1ms/帧、滚动 6.2ms/帧，均在 16ms 预算内。
+   若后续变慢，前两个优化点是：缓存每行的 `visible_width`、只重排末条的新增段。
+3. resize 后 keep-follow 的滚动位置（按"距底部偏移"保持）。
+4. WT 对 `\x1b[?2026h`（同步输出）的支持：不支持只是退化，不会出错。

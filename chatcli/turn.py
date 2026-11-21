@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-from . import api, config, console, sampling
+from . import api, config, console, sampling, ui
 from .sessions import Session, node_label
 
 
@@ -32,10 +32,9 @@ def run_turn(messages: list[dict]) -> dict:
     interrupted = False
     error: Exception | None = None
     reasoning_chars = 0
-    in_reasoning = False
-    answer_started = False
     t0 = time.perf_counter()
     ttft = None
+    handle = ui.current().message("assistant")
 
     try:
         # 必须经 api.stream_chat 取（测试会替换 api.stream_chat）
@@ -47,32 +46,24 @@ def run_turn(messages: list[dict]) -> dict:
                 reasoning_parts.append(value)
                 if not config.SHOW_REASONING:
                     continue
-                if not in_reasoning:
-                    in_reasoning = True
-                    print(console.colorize("[思考] ", console.YELLOW), end="", flush=True)
-                print(console.colorize(value, console.DIM), end="", flush=True)
+                handle.append(value, reasoning=True)
             elif kind == "content":
                 if ttft is None:
                     ttft = time.perf_counter() - t0
-                if in_reasoning:
-                    print()
-                    in_reasoning = False
-                if not answer_started:
-                    answer_started = True
-                    print(console.colorize("[回答] ", console.GREEN), end="", flush=True)
                 parts.append(value)
-                print(value, end="", flush=True)
+                handle.append(value)
             elif kind == "usage":
                 usage = value
             elif kind == "finish":
                 stop = value
     except KeyboardInterrupt:
         interrupted = True
+    except api.ApiCancelled:
+        interrupted = True
     except Exception as exc:  # 网络/服务端错误
         error = exc
     finally:
-        if in_reasoning or answer_started:
-            print(flush=True)
+        handle.end()
 
     answer = "".join(parts)
     return {
@@ -89,7 +80,8 @@ def run_turn(messages: list[dict]) -> dict:
     }
 
 
-def print_stats(result: dict) -> None:
+def stats_text(result: dict) -> str | None:
+    """把统计拼成一行；没有可说的就返回 None。"""
     bits = []
     if result.get("elapsed") is not None:
         bits.append(f"{result['elapsed']:.1f}s")
@@ -106,8 +98,13 @@ def print_stats(result: dict) -> None:
         total = usage.get("total_tokens")
         if prompt_tokens is not None and completion_tokens is not None:
             bits.append(f"tokens {prompt_tokens}+{completion_tokens}={total}")
-    if bits:
-        print(console.colorize("  · " + " | ".join(bits), console.CYAN))
+    return "  · " + " | ".join(bits) if bits else None
+
+
+def print_stats(result: dict) -> None:
+    text = stats_text(result)
+    if text:
+        ui.current().notice(text, console.CYAN)
 
 
 def assistant_extra(result: dict, status: str | None = None) -> dict:
@@ -130,18 +127,26 @@ def assistant_extra(result: dict, status: str | None = None) -> dict:
     return extra
 
 
-def do_turn(session: Session, text: str) -> None:
+def begin_turn(session: Session, text: str) -> tuple[str | None, dict, list[dict]]:
+    """把用户消息落盘并拼好请求。返回 (parent, user_entry, messages)。
+
+    必须在**主线程**调 —— 它会写 jsonl。网络部分（`run_turn`）可以拿到 worker 线程里跑，
+    但结果必须回到主线程交给 `finish_turn()`，否则 `/tree` 可能在写一半时读到会话。
+    """
     parent = session.leaf
     user_entry = session.append_message("user", text)
     messages = [{"role": "system", "content": session.system_prompt}] + session.context_messages()
-    result = run_turn(messages)
+    return parent, user_entry, messages
 
+
+def finish_turn(session: Session, parent: str | None, user_entry: dict, result: dict) -> None:
+    """把一轮结果落盘并打印提示。必须在主线程调。"""
     if result.get("error") is not None:
         summary = summarize_error(result["error"])
         session.append_error(summary, user_entry["id"])
         session.set_leaf(parent)
-        print(console.colorize(f"[错误] {result['error']}", console.RED))
-        print(console.colorize(f"[已回退] 定位到 {node_label(parent)}，错误摘要已存档", console.CYAN))
+        ui.current().notice(f"[错误] {result['error']}", console.RED)
+        ui.current().notice(f"[已回退] 定位到 {node_label(parent)}，错误摘要已存档", console.CYAN)
         return
 
     if result["interrupted"]:
@@ -151,11 +156,9 @@ def do_turn(session: Session, text: str) -> None:
             **assistant_extra(result, status="interrupted"),
         )
         session.set_leaf(parent)
-        print(
-            console.colorize(
-                f"[已中断] 本轮回退到 {node_label(parent)}，记录保留在树中（/tree 可找回）",
-                console.RED,
-            )
+        ui.current().notice(
+            f"[已中断] 本轮回退到 {node_label(parent)}，记录保留在树中（/tree 可找回）",
+            console.RED,
         )
         return
 
@@ -163,8 +166,14 @@ def do_turn(session: Session, text: str) -> None:
         message = f"模型返回空回答（stop={result.get('stop') or '未知'}）"
         session.append_error(message, user_entry["id"])
         session.set_leaf(parent)
-        print(console.colorize(f"[错误] {message}", console.RED))
+        ui.current().notice(f"[错误] {message}", console.RED)
         return
 
     session.append_message("assistant", result["answer"], **assistant_extra(result))
     print_stats(result)
+
+
+def do_turn(session: Session, text: str) -> None:
+    """plain 模式的一轮：同步跑完（网络 + 落盘都在当前线程）。"""
+    parent, user_entry, messages = begin_turn(session, text)
+    finish_turn(session, parent, user_entry, run_turn(messages))

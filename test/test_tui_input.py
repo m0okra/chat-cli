@@ -1,0 +1,645 @@
+# -*- coding: utf-8 -*-
+"""输入层、编辑器、TUI 适配器的测试。
+
+输入层的用例直接拿 `_probe/probe-log.txt` 里实测到的字节序列当素材 —— 那是 Windows
+Terminal 真实发出来的东西，比自己臆造的序列可靠。
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from chatcli.tui.adapter import Exit, Interrupt, Submit, TuiUI  # noqa: E402
+from chatcli.tui import adapter  # noqa: E402
+from chatcli.tui.editor import Completion, Editor  # noqa: E402
+from chatcli.tui.input import Key, Mouse, Paste, classify, split_sequences  # noqa: E402
+from chatcli.tui.terminal import FakeTerminal  # noqa: E402
+from chatcli.tui.text import visible_width  # noqa: E402
+from chatcli.tui.text import strip_ansi as strip_text  # noqa: E402
+
+# 探针实测：Ctrl+End、左键按下/松开、滚轮上×2、右键、粘贴、Esc
+PROBE = (
+    "\x1b[1;5F"
+    "\x1b[<0;45;26M\x1b[<0;45;26m"
+    "\x1b[<64;45;26M\x1b[<64;45;26M"
+    "\x1b[<2;45;26M\x1b[<2;45;26m"
+    "\x1b[200~python _probe\\console_probe.py --interactive\x1b[201~"
+    "\x1b[<2;45;26M\x1b[<2;45;26m"
+)
+
+
+class SplitTests(unittest.TestCase):
+    def test_probe_log_parses_completely(self) -> None:
+        events, remainder = split_sequences(PROBE)
+        self.assertEqual(remainder, "")
+        self.assertEqual(classify(events[0].data), "ctrl+end")
+        self.assertIsInstance(events[1], Mouse)
+        self.assertEqual(events[1].kind, "press")
+        self.assertEqual(events[1].button, 0)
+        self.assertEqual((events[1].x, events[1].y), (44, 25))  # 1-based → 0-based
+        self.assertEqual(events[2].kind, "release")
+        self.assertEqual(events[3].kind, "wheel")
+        self.assertEqual(events[3].button, 64)
+        self.assertIsInstance(events[7], Paste)
+        self.assertEqual(events[7].text, "python _probe\\console_probe.py --interactive")
+
+    def test_partial_sequence_is_buffered(self) -> None:
+        events, remainder = split_sequences("\x1b[<0;45")
+        self.assertEqual(events, [])
+        self.assertEqual(remainder, "\x1b[<0;45")
+        events, remainder = split_sequences(remainder + ";26M")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(remainder, "")
+
+    def test_lone_esc_is_incomplete(self) -> None:
+        events, remainder = split_sequences("\x1b")
+        self.assertEqual(events, [])
+        self.assertEqual(remainder, "\x1b")
+
+    def test_paste_split_across_chunks(self) -> None:
+        events, remainder = split_sequences("\x1b[200~hello\nworld")
+        self.assertEqual(events, [])
+        events, remainder = split_sequences(remainder + "\x1b[201~")
+        self.assertEqual(remainder, "")
+        self.assertEqual(events, [Paste("hello\nworld")])
+
+    def test_plain_text_stays_together(self) -> None:
+        events, _ = split_sequences("你好abc")
+        self.assertEqual(events, [Key("你好abc")])
+
+    def test_classify_common_keys(self) -> None:
+        self.assertEqual(classify("\r"), "enter")
+        self.assertEqual(classify("\x03"), "ctrl+c")
+        self.assertEqual(classify("\x1b[A"), "up")
+        self.assertEqual(classify("\x1b[1;5C"), "ctrl+right")
+        self.assertEqual(classify("\x1b"), "esc")
+        self.assertEqual(classify("a"), "text")
+        self.assertEqual(classify("中"), "text")
+
+
+class EditorHeightTests(unittest.TestCase):
+    """回归：输入区曾经会因为变高（或多行 + 补全列表）把下边框截掉。"""
+
+    def make(self, rows: int = 24) -> Editor:
+        return Editor(commands=[Completion("/help")], rows_provider=lambda: rows)
+
+    def test_borders_survive_tall_input(self) -> None:
+        for rows in (12, 24, 40):
+            editor = self.make(rows)
+            editor.set_text("\n".join(str(i) for i in range(40)))
+            lines = editor.render(40)
+            # 有隐藏行时上边框会变成 “ ↑ N more ───”，所以只断言它仍是边框那一行
+            self.assertIn("─", lines[0], (rows, lines[0]))
+            self.assertIn("─", lines[-1], (rows, lines[-1]))
+            self.assertEqual(visible_width(lines[0]), 40)
+            self.assertEqual(visible_width(lines[-1]), 40)
+            self.assertLessEqual(len(lines), max(3, rows - 3))
+
+    def test_completion_list_is_capped(self) -> None:
+        editor = Editor(
+            commands=[Completion(f"/cmd{i}", "说明") for i in range(20)],
+            rows_provider=lambda: 10,
+        )
+        editor.set_text("/")
+        editor.handle("\t")
+        lines = editor.render(40)
+        self.assertLessEqual(len(lines), max(3, 10 - 3))
+        self.assertEqual(set(lines[0]), {"─"})
+
+
+class EditorTests(unittest.TestCase):
+    def make(self, text: str = "") -> Editor:
+        editor = Editor(commands=[Completion("/help", "帮助"), Completion("/history")])
+        if text:
+            editor.set_text(text)
+        return editor
+
+    def type_text(self, editor: Editor, data: str) -> None:
+        for char in data:
+            editor.handle(char)
+
+    def test_insert_and_newline(self) -> None:
+        editor = self.make()
+        self.type_text(editor, "第一行")
+        editor.handle("\n")  # ctrl+j
+        self.type_text(editor, "第二行")
+        self.assertEqual(editor.text, "第一行\n第二行")
+
+    def test_enter_submits_without_newline(self) -> None:
+        editor = self.make()
+        self.type_text(editor, "abc")
+        self.assertEqual(editor.handle("\r"), "submit")
+        self.assertEqual(editor.text, "abc")
+
+    def test_backspace_joins_lines(self) -> None:
+        editor = self.make("ab\ncd")
+        editor.row, editor.col = 1, 0
+        editor.handle("\x7f")
+        self.assertEqual(editor.text, "abcd")
+        self.assertEqual((editor.row, editor.col), (0, 2))
+
+    def test_ctrl_u_and_ctrl_k(self) -> None:
+        editor = self.make("abcdef")
+        editor.col = 3
+        editor.handle("\x15")  # ctrl+u
+        self.assertEqual(editor.text, "def")
+        editor.handle("\x0b")  # ctrl+k
+        self.assertEqual(editor.text, "")
+
+    def test_history_up_down(self) -> None:
+        editor = self.make()
+        editor.remember("第一句")
+        editor.remember("第二句")
+        editor.handle("\x1b[A")
+        self.assertEqual(editor.text, "第二句")
+        editor.handle("\x1b[A")
+        self.assertEqual(editor.text, "第一句")
+        editor.handle("\x1b[B")
+        self.assertEqual(editor.text, "第二句")
+
+    def test_history_down_restores_draft(self) -> None:
+        editor = self.make()
+        editor.remember("旧")
+        self.type_text(editor, "草稿")
+        editor.handle("\x1b[A")
+        self.assertEqual(editor.text, "旧")
+        editor.handle("\x1b[B")
+        self.assertEqual(editor.text, "草稿")
+
+    def test_large_paste_is_folded_and_expanded(self) -> None:
+        editor = self.make()
+        big = "\n".join(f"line{i}" for i in range(20))
+        editor.paste(big)
+        self.assertIn("[paste #1 +20 lines]", editor.text)
+        self.assertEqual(editor.submit_text(), big)
+
+    def test_small_paste_inserts_inline(self) -> None:
+        editor = self.make()
+        editor.paste("abc\ndef")
+        self.assertEqual(editor.text, "abc\ndef")
+
+    def test_paste_strips_control_chars_but_keeps_newlines(self) -> None:
+        editor = self.make()
+        editor.paste("a\x00b\r\nc")
+        self.assertEqual(editor.text, "ab\nc")
+
+    def test_tab_completes_command(self) -> None:
+        editor = self.make()
+        self.type_text(editor, "/h")
+        editor.handle("\t")
+        self.assertEqual(editor.text, "/help")
+        editor.handle("\t")
+        self.assertEqual(editor.text, "/history")
+
+    def test_render_has_borders_and_cursor(self) -> None:
+        editor = self.make()
+        self.type_text(editor, "hi")
+        lines = editor.render(20)
+        self.assertEqual(set(lines[0]), {"─"})
+        self.assertEqual(set(lines[-1]), {"─"})
+        self.assertIn("\x1b[7m", lines[1])
+        row, col = editor.cursor()
+        self.assertEqual(row, 1)
+        self.assertEqual(col, 3)
+
+    def test_completion_resets_when_typing_continues(self) -> None:
+        editor = self.make()
+        self.type_text(editor, "/h")
+        editor.handle("\t")
+        self.assertEqual(editor.text, "/help")
+        self.type_text(editor, "x")  # 继续打字不是补全动作，循环应重置
+        self.assertEqual(editor.text, "/helpx")
+        self.assertEqual(editor._candidates(), [])
+
+    def test_render_wraps_long_line(self) -> None:
+        editor = self.make()
+        self.type_text(editor, "中文" * 20)
+        lines = editor.render(20)
+        for line in lines:
+            self.assertLessEqual(visible_width(line), 20, line)
+
+    def test_scroll_indicator_when_too_tall(self) -> None:
+        editor = self.make("\n".join(str(i) for i in range(20)))
+        lines = editor.render(20)
+        # 光标在最后一行，所以只有上方有隐藏行
+        self.assertIn("↑", lines[0])
+
+
+class AdapterTests(unittest.TestCase):
+    def make(self, width: int = 40, height: int = 12):
+        term = FakeTerminal(width, height)
+        tui = TuiUI(terminal=term)
+        term.start()
+        events: list = []
+        tui._handler = events.append
+        return tui, term, events
+
+    def test_typing_then_enter_emits_submit(self) -> None:
+        tui, _term, events = self.make()
+        for char in "hello":
+            tui._handle_event(Key(char))
+        tui._handle_event(Key("\r"))
+        self.assertEqual(events, [Submit("hello")])
+        self.assertEqual(tui.editor.text, "")
+
+    def test_ctrl_c_clears_input_then_exits(self) -> None:
+        tui, _term, events = self.make()
+        for char in "abc":
+            tui._handle_event(Key(char))
+        tui._handle_event(Key("\x03"))
+        self.assertEqual(tui.editor.text, "")
+        self.assertEqual(events, [])
+        tui._handle_event(Key("\x03"))
+        self.assertEqual(events, [Exit()])
+
+    def test_esc_is_interrupt_while_busy_and_tree_otherwise(self) -> None:
+        tui, _term, events = self.make()
+        tui.set_busy(True)
+        tui._handle_event(Key("\x1b"))
+        self.assertEqual(events, [Interrupt()])
+        tui.set_busy(False)
+        events.clear()
+        tui._handle_event(Key("\x1b"))
+        self.assertEqual(len(events), 1)
+        self.assertEqual(type(events[0]).__name__, "ToggleTree")
+
+    def test_paste_event_goes_through_folding(self) -> None:
+        tui, _term, _events = self.make()
+        tui._handle_event(Paste("\n".join(f"x{i}" for i in range(15))))
+        self.assertIn("[paste #1", tui.editor.text)
+
+    def test_message_append_renders_on_screen(self) -> None:
+        tui, term, _events = self.make()
+        handle = tui.message("assistant")
+        handle.append("回答内容")
+        handle.end()
+        tui.app.render_frame()
+        self.assertIn("回答内容", "\n".join(term.screen_lines()))
+
+    def test_notice_and_block_go_to_transcript(self) -> None:
+        tui, term, _events = self.make()
+        tui.notice("[已导出] 3 条")
+        tui.block("第一行\n第二行")
+        tui.app.render_frame()
+        text = "\n".join(term.screen_lines())
+        self.assertIn("[已导出] 3 条", text)
+        self.assertIn("第二行", text)
+
+    def test_set_input_prefills_editor(self) -> None:
+        tui, term, _events = self.make()
+        tui.set_input("原来的提问")
+        tui.app.render_frame()
+        self.assertEqual(tui.editor.text, "原来的提问")
+        self.assertIn("原来的提问", "\n".join(term.screen_lines()))
+
+    def test_wheel_scrolls_transcript(self) -> None:
+        tui, _term, _events = self.make()
+        for index in range(30):
+            tui.block(f"line{index}")
+        tui.app.render_frame()
+        self.assertTrue(tui.app.follow)
+        tui._handle_event(Mouse("wheel", 64, 5, 5))
+        self.assertFalse(tui.app.follow)
+
+    def test_pageup_scrolls_a_page(self) -> None:
+        tui, _term, _events = self.make(height=12)
+        for index in range(60):
+            tui.block(f"line{index}")
+        tui.app.render_frame()
+        page = max(1, tui.app._transcript_height() - 2)
+        before = tui.app.top
+        tui._handle_event(Key("\x1b[5~"))  # pgup
+        self.assertLess(tui.app.top, before)
+        self.assertEqual(before - tui.app.top, page)
+        tui._handle_event(Key("\x1b[6~"))  # pgdn 回到底部
+        self.assertEqual(tui.app.top, before)
+
+    def test_streaming_cursor_visible_before_end(self) -> None:
+        tui, term, _events = self.make()
+        handle = tui.message("assistant")
+        handle.append("半截回答")
+        tui.app.render_frame()
+        self.assertIn("▍", "\n".join(term.screen_lines()))
+        handle.end()
+        tui.app.render_frame()
+        self.assertNotIn("▍", "\n".join(term.screen_lines()))
+
+    def test_right_click_pastes_from_clipboard(self) -> None:
+        from unittest import mock
+
+        tui, _term, _events = self.make()
+        with mock.patch.object(adapter, "clipboard") as fake:
+            fake.read_text.return_value = "剪贴板内容"
+            tui._handle_event(Mouse("press", 2, 5, 5))
+        self.assertEqual(tui.editor.text, "剪贴板内容")
+
+    def test_right_click_with_empty_clipboard_flashes(self) -> None:
+        from unittest import mock
+
+        tui, _term, _events = self.make()
+        with mock.patch.object(adapter, "clipboard") as fake:
+            fake.read_text.return_value = None
+            tui._handle_event(Mouse("press", 2, 5, 5))
+        self.assertEqual(tui.editor.text, "")
+        self.assertTrue(tui.app.flash_active())
+
+
+class ClipboardTests(unittest.TestCase):
+    """回归测试：ctypes 签名必须挂在**同一个** DLL 对象上。
+
+    曾经的 bug：`_api()` 每次重新 `WinDLL()`，只靠一个 `_ready` 标志跳过签名设置，
+    导致第二次调用时 `GlobalLock.restype` 退回默认的 32 位 `c_int`，64 位指针被截断，
+    `wstring_at` access violation（第一次右键正常、第二次右键崩进程）。
+    """
+
+    def test_api_objects_are_cached(self) -> None:
+        from chatcli.tui import clipboard
+
+        first = clipboard._api()
+        second = clipboard._api()
+        if first is None:
+            self.skipTest("非 Windows，无剪贴板")
+        self.assertIs(first, second)
+        if first:
+            self.assertIs(first[0], second[0])
+            self.assertIs(first[1], second[1])
+
+    def test_read_twice_does_not_raise(self) -> None:
+        from chatcli.tui import clipboard
+
+        for _ in range(3):
+            clipboard.read_text()  # 不关心内容，只关心不崩
+
+    def test_right_click_twice_is_safe(self) -> None:
+        tui_term = FakeTerminal(40, 12)
+        tui = TuiUI(terminal=tui_term)
+        tui_term.start()
+        tui._handler = lambda _event: None
+        tui._handle_event(Mouse("press", 2, 5, 5))
+        tui._handle_event(Mouse("press", 2, 5, 5))
+        tui.app.render_frame()
+
+
+class ScriptedReader:
+    """按轮次吐预置事件，替代真 stdin 读线程。"""
+
+    def __init__(self, script: list[list]) -> None:
+        self.script = list(script)
+        self.read_errors = 0
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def poll(self) -> list:
+        return self.script.pop(0) if self.script else []
+
+
+class SelectionTests(unittest.TestCase):
+    def make(self, width: int = 40, height: int = 12):
+        term = FakeTerminal(width, height)
+        term.start()
+        tui = TuiUI(terminal=term)
+        tui._handler = lambda _event: None
+        for index in range(5):
+            tui.block(f"第{index}行内容")
+        tui.app.render_frame()
+        return tui, term
+
+    # -- 回归：高亮不能改变可见文本 ------------------------------------
+    def assert_highlight_preserves_text(self, tui, row: int) -> None:
+        from chatcli.tui.text import strip_ansi
+
+        plain_line = strip_ansi(tui.transcript.all_lines(tui.app._body_width())[row])
+        shown = strip_ansi(tui.app.screen.lines[row])
+        self.assertEqual(shown.rstrip(), plain_line.rstrip())
+
+    def test_highlight_keeps_text_right_of_selection(self) -> None:
+        """从双宽字右半开始、往右选：选区右边的字不能消失。"""
+        term = FakeTerminal(40, 12)
+        term.start()
+        tui = TuiUI(terminal=term)
+        tui._handler = lambda _event: None
+        tui.block("你好世界")
+        tui.app.render_frame()
+        tui.app.begin_selection(0, 1)   # “你”的右半
+        tui.app.update_selection(0, 3)  # “好”的右半
+        tui.app.render_frame()
+        self.assert_highlight_preserves_text(tui, 0)
+        self.assertEqual(strip_text(tui.app.screen.lines[0]), "你好世界")
+
+    def test_highlight_keeps_text_when_dragging_left(self) -> None:
+        """从右往左选，经过双宽字：右侧第一个字不能消失。"""
+        term = FakeTerminal(40, 12)
+        term.start()
+        tui = TuiUI(terminal=term)
+        tui._handler = lambda _event: None
+        tui.block("甲乙丙丁戊")
+        tui.app.render_frame()
+        tui.app.begin_selection(0, 7)   # “丁”的右半
+        tui.app.update_selection(0, 3)  # “乙”的右半
+        tui.app.render_frame()
+        self.assert_highlight_preserves_text(tui, 0)
+        self.assertEqual(strip_text(tui.app.screen.lines[0]), "甲乙丙丁戊")
+        self.assertEqual(tui.app.end_selection(), "乙丙丁")
+
+    def test_selection_text_single_line(self) -> None:
+        tui, _term = self.make()
+        tui.app.begin_selection(0, 0)
+        tui.app.update_selection(0, 5)
+        self.assertEqual(tui.app.end_selection(), "第0行内")
+
+    def test_selection_text_multi_line(self) -> None:
+        tui, _term = self.make()
+        tui.app.begin_selection(0, 1)  # 第 1 列落在“第”的右半，重叠语义要求整个字算选中
+        tui.app.update_selection(2, 3)
+        text = tui.app.end_selection()
+        self.assertEqual(text, "第0行内容\n第1行内容\n第2行")
+
+    def test_anchor_on_right_half_of_wide_char_keeps_it(self) -> None:
+        tui, _term = self.make()
+        tui.app.begin_selection(0, 1)   # “第”占 0-1 列，1 是它的右半
+        tui.app.update_selection(0, 7)
+        self.assertTrue(tui.app.end_selection().startswith("第"))
+
+    def test_reverse_drag_keeps_leftmost_wide_char(self) -> None:
+        tui, _term = self.make()
+        tui.app.begin_selection(0, 7)   # 从右往左拖
+        tui.app.update_selection(0, 1)
+        self.assertTrue(tui.app.end_selection().startswith("第"))
+
+    def test_selection_keeps_cjk_alignment(self) -> None:
+        tui, _term = self.make()
+        tui.app.begin_selection(0, 2)  # “第”占 0-1 列，从第 2 列起是 “0”
+        tui.app.update_selection(0, 2)
+        self.assertIsNone(tui.app.end_selection())  # 零宽选区不算选中
+
+    def test_no_zero_width_selection(self) -> None:
+        tui, _term = self.make()
+        tui.app.begin_selection(1, 4)
+        tui.app.update_selection(1, 4)
+        self.assertIsNone(tui.app.end_selection())
+
+    def test_selection_is_highlighted_on_screen(self) -> None:
+        tui, _term = self.make()
+        tui.app.begin_selection(0, 0)
+        tui.app.update_selection(0, 3)
+        tui.app.render_frame()
+        self.assertIn("\x1b[7m", tui.app.screen.lines[0])
+
+    def test_clear_selection_removes_highlight(self) -> None:
+        tui, _term = self.make()
+        tui.app.begin_selection(0, 0)
+        tui.app.update_selection(0, 3)
+        tui.app.clear_selection()
+        tui.app.render_frame()
+        self.assertNotIn("\x1b[7m", tui.app.screen.lines[0])
+
+    def test_selection_spans_scrolled_lines(self) -> None:
+        tui, _term = self.make(height=8)
+        for index in range(40):
+            tui.block(f"extra{index}")
+        tui.app.render_frame()
+        top = tui.app.top
+        tui.app.begin_selection(0, 0)
+        tui.app.update_selection(1, 3)
+        text = tui.app.end_selection()
+        self.assertIsNotNone(text)
+        self.assertEqual(len(text.split("\n")), 2)
+        self.assertIsNotNone(top)
+
+    def test_scrollbar_drag_scrolls_to_top(self) -> None:
+        tui, _term = self.make(height=8)
+        for index in range(60):
+            tui.block(f"line{index}")
+        tui.app.render_frame()
+        self.assertTrue(tui.app.follow)
+        geometry = tui.app.scrollbar_geometry()
+        self.assertIsNotNone(geometry)
+        _col, _track_top, _track, thumb_top, _thumb_h = geometry  # type: ignore[misc]
+        tui.app.scrollbar_press(thumb_top)   # 按在滑块上
+        tui.app.scrollbar_drag(0)            # 拖到最顶
+        self.assertEqual(tui.app.top, 0)
+        self.assertFalse(tui.app.follow)
+        tui.app.scrollbar_release()
+
+    def test_click_track_pages(self) -> None:
+        tui, _term = self.make(height=8)
+        for index in range(60):
+            tui.block(f"line{index}")
+        tui.app.render_frame()
+        before = tui.app.top
+        tui.app.scrollbar_press(0)  # 顶点在滑块上方 → 上翻一页
+        self.assertLess(tui.app.top, before)
+
+    def test_release_copies_selection(self) -> None:
+        from unittest import mock
+
+        tui, _term = self.make()
+        with mock.patch.object(adapter, "clipboard") as fake:
+            fake.write_text.return_value = True
+            tui._handle_event(Mouse("press", 0, 0, 0))
+            tui._handle_event(Mouse("drag", 0, 5, 0))
+            tui._handle_event(Mouse("release", 0, 5, 0))
+        fake.write_text.assert_called_once()
+        self.assertTrue(tui.app.flash_active())
+        self.assertIn("已复制", tui.app._flash or "")
+
+    def test_dragging_scrollbar_never_selects_text(self) -> None:
+        """回归：拖滑块时指针会离开滚动条列，早先的实现会当它是拖选。"""
+        tui, _term = self.make(height=8)
+        for index in range(60):
+            tui.block(f"line{index}")
+        tui.app.render_frame()
+        geometry = tui.app.scrollbar_geometry()
+        _col, _top, _track, thumb_top, _thumb_h = geometry  # type: ignore[misc]
+        width = tui.app.screen.width
+        tui._handle_event(Mouse("press", 0, width - 1, thumb_top))
+        tui._handle_event(Mouse("drag", 0, width - 5, thumb_top - 2))  # 拖进正文区
+        self.assertIsNone(tui.app.sel_anchor)
+        tui._handle_event(Mouse("release", 0, width - 5, thumb_top - 2))
+        self.assertIsNone(tui.app.selection_text())
+
+
+class PanelTests(unittest.TestCase):
+    def make(self, width: int = 50, height: int = 16):
+        term = FakeTerminal(width, height)
+        tui = TuiUI(terminal=term)
+        term.start()
+        tui._handler = lambda _event: None
+        return tui, term
+
+    def test_enter_returns_selected_key(self) -> None:
+        tui, _term = self.make()
+        tui.reader = ScriptedReader([[Key("\x1b[B")], [Key("\r")]])
+        result = tui.choose("标题", [("1", "第一行"), ("2", "第二行")], "选择 > ")
+        self.assertEqual(result, "2")
+
+    def test_esc_cancels(self) -> None:
+        tui, _term = self.make()
+        tui.reader = ScriptedReader([[Key("\x1b")]])
+        result = tui.choose("标题", [("1", "第一行")], "选择 > ")
+        self.assertIsNone(result)
+
+    def test_extra_key_returns_sentinel(self) -> None:
+        tui, _term = self.make()
+        tui.reader = ScriptedReader([[Key("u")]])
+        result = tui.choose("标题", [("1", "第一行")], "选择 > ", {"u": "__toggle__"})
+        self.assertEqual(result, "__toggle__")
+
+    def test_panel_is_drawn_over_screen(self) -> None:
+        tui, term = self.make()
+        tui.block("背景内容")
+        tui.reader = ScriptedReader([[Key("\r")]])
+        tui.choose("会话树 · 3 个分支", [("1", "● [1] user 第一句")], "选择 > ")
+        # 浮层在 choose() 的嵌套循环里就画过了，最后一帧仍停留在屏幕上
+        screen = "\n".join(term.screen_lines())
+        self.assertIn("会话树", screen)
+        self.assertIn("[1] user 第一句", screen)
+        self.assertIn("┌", screen)
+
+    def test_panel_closes_and_screen_restores(self) -> None:
+        tui, term = self.make()
+        tui.block("背景内容")
+        tui.reader = ScriptedReader([[Key("\r")]])
+        tui.choose("标题", [("1", "一行")], "选择 > ")
+        tui.app.render_frame()
+        self.assertNotIn("┌", "\n".join(term.screen_lines()))
+
+    def test_panel_never_covers_the_input_area(self) -> None:
+        """小终端 + 长树时，浮层不能压到状态行与输入区（那会把上下横线吃掉）。"""
+        tui, term = self.make(width=40, height=12)
+        rows = [(str(index), f"node{index}") for index in range(10)]
+        tui.reader = ScriptedReader([[Key("\x1b[B")], [Key("\r")]])
+        panel = __import__("chatcli.tui.panel", fromlist=["Panel"]).Panel("标题", rows, "提示")
+        composed = panel.composite(tui.app.screen.lines, 40, tui.app.transcript_height())
+        transcript_h = tui.app.transcript_height()
+        for index in range(transcript_h, len(composed)):
+            self.assertNotIn("┌", composed[index])
+            self.assertNotIn("└", composed[index])
+
+    def test_highlight_covers_whole_row_even_with_inline_colors(self) -> None:
+        """树行里夹着 `\\x1b[0m` 会把反显一起复位，必须先剥色再反显。"""
+        from chatcli.tui.panel import Panel
+
+        colored = "\x1b[2m├─ \x1b[0m\x1b[36m● [3] user 追问\x1b[0m"
+        panel = Panel("标题", [("3", colored), ("4", "另一行")], "提示")
+        lines = panel.render(40, 10)
+        row = lines[1]
+        self.assertTrue(row.startswith("│" + "\x1b[7m"), row)
+        start = row.index("\x1b[7m")
+        end = row.index("\x1b[27m")
+        inner = row[start + len("\x1b[7m") : end]
+        self.assertNotIn("\x1b[0m", inner)
+        self.assertIn("● [3] user 追问", inner)
+        self.assertIn("├─", inner)
+
+
+if __name__ == "__main__":
+    unittest.main()
