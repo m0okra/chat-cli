@@ -216,6 +216,7 @@ def print_session_info(session: Session) -> None:
         lines.append(f"  来自    {parent_id}")
     lines.append(f"  创建    {fmt_iso(session.header.get('timestamp'))}")
     lines.append(f"  文件    {session.path if session.path else '(未保存：还没有消息)'}")
+    lines.append(f"  协议    {config.PROVIDER} · 模型 {config.MODEL}")
     lines.append(
         f"  消息    {total_messages} 条（上下文 {context_count} 条 / {context_chars} 字）"
         f" · 分支 {count_branches(session)}"

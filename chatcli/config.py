@@ -12,8 +12,13 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-# ---------------------------------------------------------------- 服务端
+# ---------------------------------------------------------------- 协议 / 服务端
+# 协议只在启动时定：CHAT_PROVIDER 决定 api 走哪套适配器，不作会话内切换、
+# 不随会话存档恢复（会话文件里只有纯文本和 id/parentId 树，与协议无关）。
+# 取值见 chatcli/providers/ 的注册表。
+PROVIDER = os.environ.get("CHAT_PROVIDER") or "openai"
 # 三项都可用环境变量覆盖内联默认值（优先级：环境变量 > 内联默认值；空字符串等同未设置）
+# BASE_URL 是**带版本段**的 API 根（如 .../v1），适配器只追加版本段之后的路径。
 BASE_URL = os.environ.get("CHAT_BASE_URL") or "http://127.0.0.1:8080/v1"
 API_KEY = os.environ.get("CHAT_API_KEY") or ""
 MODEL = os.environ.get("CHAT_MODEL") or "deepseek-flash"
@@ -32,7 +37,10 @@ SESSION_VERSION = 1
 
 # ---------------------------------------------------------------- 生成
 MAX_TOKENS = 8192
-THINKING_EFFORT = None      # 该模型支持 "low" / "high" / "max"，None = 不干预
+# 思考强度按协议各有一个常量，用哪个改哪个，互不推导：
+THINKING_EFFORT = None      # OpenAI reasoning_effort（"low" / "high" / "max"），None = 不干预
+THINKING_BUDGET = 4096      # Anthropic thinking.budget_tokens，思考开启时原样下发
+THINKING_LEVEL = "MEDIUM"   # Gemini thinkingLevel / Interactions thinking_level（原样下发）
 SHOW_REASONING = True       # 是否打印思考过程（含 /resume 与 /history 的回放）
 MERGE_CONSECUTIVE_NEWLINES = True   # 渲染消息时把连续的 \n 收缩成一个（不改存档/导出）
 

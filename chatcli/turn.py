@@ -114,6 +114,7 @@ def assistant_extra(result: dict, status: str | None = None) -> dict:
             "ttft": None if result["ttft"] is None else round(result["ttft"], 3),
         },
         "model": config.MODEL,
+        "provider": config.PROVIDER,
         "sampling": sampling.snapshot(),
     }
     if result.get("reasoning"):

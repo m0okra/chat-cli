@@ -1,18 +1,22 @@
 # -*- coding: utf-8 -*-
-"""OpenAI 兼容端点的调用：拼请求体、发流式请求、解析 SSE。
+"""流式对话的门面：组装请求上下文、发流式请求、把事件交给适配器解析。
 
 `stream_chat` 必须通过 `api.stream_chat(...)` 调用（不要 `from .api import
 stream_chat`），否则测试替换 `api.stream_chat` 会静默失效。
+
+协议本身在 `chatcli/providers/`：本模块只管"取当前生效的配置 → 让适配器拼请求 →
+用 requests 发出去 → 逐条产出适配器解析好的 (kind, text)"。取消信号也在这里，
+把 `_check_cancel` 传给适配器，provider 就不用反向 import 本模块。
 """
 
 from __future__ import annotations
 
-import json
 import threading
 
 import requests
 
-from . import config, sampling
+from . import config, providers, sampling
+from .providers.base import Context
 
 
 class ApiCancelled(Exception):
@@ -39,18 +43,25 @@ def is_cancelled() -> bool:
     return _cancel is not None and _cancel.is_set()
 
 
-def build_payload(messages: list[dict]) -> dict:
-    payload: dict = {
-        "model": config.MODEL,
-        "messages": messages,
-        "stream": True,
-        "max_tokens": config.MAX_TOKENS,
-        "chat_template_kwargs": {"enable_thinking": sampling.thinking()},
-    }
-    payload.update({k: v for k, v in sampling.active().items() if v is not None})
-    if config.THINKING_EFFORT:
-        payload["reasoning_effort"] = config.THINKING_EFFORT
-    return payload
+def active_provider():
+    """当前 `CHAT_PROVIDER` 对应的适配器（非法值在这里报出可用列表）。"""
+    return providers.get(config.PROVIDER)
+
+
+def build_context(messages: list[dict]) -> Context:
+    """把当前生效的配置拍平成适配器只读的 Context。"""
+    return Context(
+        messages=messages,
+        model=config.MODEL,
+        base_url=config.BASE_URL,
+        api_key=config.API_KEY,
+        max_tokens=config.MAX_TOKENS,
+        sampling=sampling.active(),
+        thinking=sampling.thinking(),
+        thinking_budget=config.THINKING_BUDGET,
+        thinking_level=config.THINKING_LEVEL,
+        thinking_effort=config.THINKING_EFFORT,
+    )
 
 
 def stream_chat(messages: list[dict]):
@@ -58,18 +69,13 @@ def stream_chat(messages: list[dict]):
 
     kind: "reasoning" | "content" | "usage" | "finish"
     """
-    payload = build_payload(messages)
-
-    headers = {
-        "Authorization": f"Bearer {config.API_KEY}",
-        "Content-Type": "application/json",
-        "Accept": "text/event-stream",
-    }
+    adapter = active_provider()
+    request = adapter.build(build_context(messages))
 
     with requests.post(
-        f"{config.BASE_URL}/chat/completions",
-        headers=headers,
-        json=payload,
+        request.url,
+        headers=request.headers,
+        json=request.body,
         stream=True,
         timeout=config.REQUEST_TIMEOUT,
     ) as resp:
@@ -77,38 +83,4 @@ def stream_chat(messages: list[dict]):
             body = resp.text[:2000]
             raise RuntimeError(f"HTTP {resp.status_code}: {body}")
 
-        for raw in resp.iter_lines(decode_unicode=False):
-            _check_cancel()
-            if not raw:
-                continue
-            line = raw.decode("utf-8", errors="replace").strip()
-            if line.startswith(":"):          # 心跳/注释行，如 ": heartbeat"
-                continue
-            if not line.startswith("data:"):
-                continue
-            data = line[5:].strip()
-            if data == "[DONE]":
-                break
-
-            try:
-                chunk = json.loads(data)
-            except json.JSONDecodeError:
-                continue
-
-            if isinstance(chunk.get("error"), dict):
-                err = chunk["error"]
-                raise RuntimeError(f"服务端错误 {err.get('code')}: {err.get('message')}")
-
-            for choice in chunk.get("choices") or []:
-                delta = choice.get("delta") or {}
-                reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-                if reasoning:
-                    yield "reasoning", reasoning
-                content = delta.get("content")
-                if content:
-                    yield "content", content
-                if choice.get("finish_reason"):
-                    yield "finish", choice["finish_reason"]
-
-            if chunk.get("usage"):
-                yield "usage", chunk["usage"]
+        yield from adapter.events(resp, _check_cancel)

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import config, console, sampling, ui
+from . import config, console, providers, sampling, ui
 from .edit import EditTarget, begin_edit
 from .export import write_branch_markdown
 from .sessions import Session, SessionError, pick_session
@@ -27,7 +27,7 @@ HELP_TEXT = """\
 /resume          列出已保存会话并切换
 /session         显示当前会话信息
 /system          显示本会话存档的系统提示词
-/params          显示当前采样参数（* = 被 /set 覆盖）
+/params          显示当前采样参数与当前协议实际发送的键（* = 被 /set 覆盖）
 /set k=v [k=v…]  现场改采样参数，如 /set presence_penalty=1.8 temperature=0.9
 /preset [名字]   列出/切换采样预设（think / think-code / instruct / instruct-reason）
 /reset           清掉 /set 覆盖，回到预设值
@@ -165,7 +165,7 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         return state
 
     if cmd == "/params":
-        sampling.print_params()
+        sampling.print_params(providers.sampling_keys(config.PROVIDER))
         return state
 
     if cmd == "/set":

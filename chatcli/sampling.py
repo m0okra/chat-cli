@@ -8,7 +8,8 @@
 
 from __future__ import annotations
 
-from . import console, ui
+from . import config, console, ui
+from .providers.base import LLAMA_CPP_SAMPLING_KEYS
 
 # 默认值来自 Qwen3.5-9B 官方模型卡（HuggingFace）与 Unsloth 的本地部署文档。
 # 注意字段名：llama.cpp server 认 repeat_penalty；写 repetition_penalty 会被**静默忽略**
@@ -56,13 +57,9 @@ _PRESET = "think"            # 当前预设
 _OVERRIDES: dict[str, float] = {}  # /set 覆盖；会随下一次回答存档，继续会话时恢复
 _ENABLE_THINKING = True      # 思考模式开关（下发 chat_template_kwargs.enable_thinking）
 
-# /set 允许改的键：Qwen 推荐的六个 + llama.cpp 特有的防复读/采样开关
-SAMPLER_KEYS: set[str] = {
-    "temperature", "top_p", "top_k", "min_p", "typical_p", "presence_penalty",
-    "frequency_penalty", "repeat_penalty", "repeat_last_n", "seed",
-    "dry_multiplier", "dry_base", "dry_allowed_length", "dry_penalty_last_n",
-    "xtc_probability", "xtc_threshold",
-}
+# /set 允许改的键：Qwen 推荐的六个 + llama.cpp 特有的防复读/采样开关。
+# 与 openai 适配器实际发送的键是同一份，避免 /set 能改、请求却不带的漂移。
+SAMPLER_KEYS: set[str] = set(LLAMA_CPP_SAMPLING_KEYS)
 INT_SAMPLER_KEYS: set[str] = {
     "top_k", "repeat_last_n", "seed", "dry_allowed_length", "dry_penalty_last_n",
 }
@@ -162,9 +159,16 @@ def compact_sampling(params: dict[str, float]) -> str:
     )
 
 
-def print_params() -> None:
-    """打印当前采样参数，带 * 的是 /set 覆盖过的。"""
+def print_params(sent_keys: frozenset[str] | set[str] | None = None) -> None:
+    """打印当前采样参数，带 * 的是 /set 覆盖过的。
+
+    `sent_keys` 给定时先说明当前协议实际会发哪些键——其余键虽然还在预设里，
+    但适配器会静默丢弃，不标出来会误以为它们生效了。
+    """
     lines = [console.colorize(f"预设 {_PRESET} · 思考模式 {'开' if _ENABLE_THINKING else '关'}", console.CYAN)]
+    if sent_keys is not None:
+        keys = " ".join(sorted(sent_keys)) or "（无）"
+        lines.insert(0, console.colorize(f"provider {config.PROVIDER} 实际发送：{keys}", console.CYAN))
     for key, value in active().items():
         mark = " *" if key in _OVERRIDES else "  "
         lines.append(f"  {SHORT_NAMES.get(key, key):<16}{fmt_value(key, value):>10}{mark}")

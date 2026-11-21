@@ -4,6 +4,8 @@
 
 - 系统提示词默认来自同目录 prompt.md（可用 -p/--prompt-file 换成别的文件）；新会话把它
   存档进会话文件，继续会话时从存档重放
+- 协议由 CHAT_PROVIDER 选择（openai / anthropic / gemini / gemini-interactions），
+  进程级生效、不随会话恢复；切换协议只需换环境变量后重启，仍可用 -s 接回原会话
 - 会话保存在 sessions/*.jsonl（pi 风格的 id/parentId 树），每条记录立即 append
 - 启动：默认新开；--continue 继续最近一次；--resume 列表选择；--session 前缀打开；
   -p 换提示词文件（只在真的新建会话时生效，恢复已有会话时提示并忽略）
@@ -119,7 +121,7 @@ def acquire_session(args: argparse.Namespace) -> tuple[Session | None, bool]:
 
 def print_header(session, is_new: bool) -> None:
     """两种模式共用的进场信息（走 ui，所以进 transcript 或 stdout 都行）。"""
-    ui.current().notice(f"模型 {config.MODEL}  ·  {config.BASE_URL}", console.CYAN)
+    ui.current().notice(f"{config.PROVIDER} · 模型 {config.MODEL}  ·  {config.BASE_URL}", console.CYAN)
     # 操作提示紧跟在模型行后面，属于页面顶部的进场信息；
     # 不能放到历史回放之后，否则长会话一启动就把它压在屏幕最底下。
     ui.current().notice("输入内容回车发送；/tree 会话树，/edit 编辑历史，/resume 切换会话，/help 帮助", console.CYAN)
@@ -323,6 +325,13 @@ def run_tui(state: ChatState) -> None:
 def main(argv: list[str] | None = None) -> int:
     console.setup()
     args = parse_args(argv)
+
+    # 协议名是拼请求前唯一的硬前提：非法值在这里报出可用列表，而不是等到发请求时 KeyError
+    try:
+        api.active_provider()
+    except RuntimeError as exc:
+        print(console.colorize(f"[错误] {exc}", console.RED), file=sys.stderr)
+        return 1
 
     session, is_new = acquire_session(args)
     if session is None:
