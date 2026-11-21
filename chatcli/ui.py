@@ -25,7 +25,7 @@ import sys
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
-from . import console
+from . import console, render
 
 
 @runtime_checkable
@@ -98,6 +98,10 @@ class _PlainMessage:
     排版与 TUI 对齐（`tui/transcript.py` 的 `_needs_gap`）：消息前空一行；
     而思考切正文只换行不空行——两者是同一次输入的两个产物，隔开就像两段话了。
     前缀仍然只在真的有内容时才打，所以空/报错的一轮不会在屏幕上留下多余的空白。
+
+    显示前会按 `config.MERGE_CONSECUTIVE_NEWLINES` 合并连续换行：思考与回答各走一条
+    独立的 `StreamingNewlineMerger`，跨 chunk 的连续 `\n` 也能被识别；落盘用的原文
+    不经过这里，所以存档不受影响。
     """
 
     def __init__(self, role: str) -> None:
@@ -106,6 +110,9 @@ class _PlainMessage:
         self._answer_started = False
         self._started = False
         self.ended = False
+        # 前缀把两者隔开了，跨字段的换行不该算成一段
+        self._reasoning_merger = render.StreamingNewlineMerger()
+        self._answer_merger = render.StreamingNewlineMerger()
 
     def _begin(self) -> None:
         """整条消息的第一段之前空一行。只做一次。"""
@@ -118,11 +125,17 @@ class _PlainMessage:
         if not text:
             return
         if reasoning:
+            text = self._reasoning_merger.feed(text)
+            if not text:
+                return
             if not self._in_reasoning:
                 self._in_reasoning = True
                 self._begin()
                 print(console.colorize("[思考] ", console.YELLOW), end="", flush=True)
             print(console.colorize(text, console.DIM), end="", flush=True)
+            return
+        text = self._answer_merger.feed(text)
+        if not text:
             return
         if self._in_reasoning:
             print()   # 收尾思考那一行（不额外空行：思考与回答属于同一次输出）

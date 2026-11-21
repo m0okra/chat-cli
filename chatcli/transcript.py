@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from . import config, console, sampling, ui
+from . import config, console, render, sampling, ui
 from .session_info import (
     context_info,
     count_branches,
@@ -17,14 +17,24 @@ from .turn import stats_text
 
 
 def _replayed_turn_text(message: dict) -> str:
-    """把一条 assistant 消息（含统计行）拼成可直接进转录区的文本。"""
+    """把一条 assistant 消息（含统计行）拼成可直接进转录区的文本。
+
+    思考与回答在显示前合并连续换行（受 `config.MERGE_CONSECUTIVE_NEWLINES` 控制），
+    但统计行里的字数仍按存档原文计算。
+    """
     content = (message.get("content") or "").rstrip("\n")
     reasoning = message.get("reasoning") or ""
     lines: list[str] = []
     if reasoning and config.SHOW_REASONING:
-        lines.append(console.colorize("[思考] ", console.YELLOW) + console.colorize(reasoning, console.DIM))
+        lines.append(
+            console.colorize("[思考] ", console.YELLOW)
+            + console.colorize(render.merge_consecutive_newlines(reasoning), console.DIM)
+        )
     if content:
-        lines.append(console.colorize("[回答] ", console.GREEN) + content)
+        lines.append(
+            console.colorize("[回答] ", console.GREEN)
+            + render.merge_consecutive_newlines(content)
+        )
     else:
         lines.append(
             console.colorize("[回答] ", console.GREEN) + console.colorize("（空，未进入上下文）", console.DIM)
@@ -54,7 +64,8 @@ def _print_replayed_turn(message: dict) -> None:
 def print_transcript(session: Session, last: int = 0) -> None:
     """把当前分支上的历史消息按正常对话的样式回放，用于继续/切换会话时看清上下文。
 
-    正文与思考都按存档原文全量打印（思考受 config.SHOW_REASONING 控制）；
+    正文与思考都按存档全量打印（思考受 config.SHOW_REASONING 控制）；显示前会按
+    `config.MERGE_CONSECUTIVE_NEWLINES` 合并连续换行，存档原文不受影响。
     last>0 只回放最近 last 条。
     """
     rows = [
@@ -89,7 +100,9 @@ def print_transcript(session: Session, last: int = 0) -> None:
 
         message = entry.get("message") or {}
         if message.get("role") == "user":
-            content = (message.get("content") or "").rstrip("\n")
+            content = render.merge_consecutive_newlines(
+                (message.get("content") or "").rstrip("\n")
+            )
             gap()
             lines.append(console.colorize("你 > ", console.GREEN) + content)
             continue

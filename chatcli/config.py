@@ -34,6 +34,7 @@ SESSION_VERSION = 1
 MAX_TOKENS = 8192
 THINKING_EFFORT = None      # 该模型支持 "low" / "high" / "max"，None = 不干预
 SHOW_REASONING = True       # 是否打印思考过程（含 /resume 与 /history 的回放）
+MERGE_CONSECUTIVE_NEWLINES = True   # 渲染消息时把连续的 \n 收缩成一个（不改存档/导出）
 
 
 def set_system_prompt_file(path: str | Path) -> Path:

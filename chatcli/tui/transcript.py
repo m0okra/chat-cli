@@ -25,6 +25,12 @@ span，所以 resize 时跟着重建、也能被鼠标选区选中并复制。
 
 `[思考]` 与 `[回答]` 之间**不插空行**：它们是同一次输入的两个产物，隔开就像两段话了。
 
+## 连续换行
+
+消息渲染前会把每个字段（用户正文、思考、回答）里连续的 `\n` 收缩成一个。这是纯显示层
+变换：受 `config.MERGE_CONSECUTIVE_NEWLINES` 控制（默认开，关掉则与旧行为逐字节一致），
+会话存档、`/export` 和发给模型的上下文都保留原文。
+
 ## 与 plain 模式的对应关系
 
 plain 后端把这些直接 `print` 出去；TUI 后端画在屏幕上。**同一条调用**在两种后端下
@@ -33,7 +39,7 @@ plain 后端把这些直接 `print` 出去；TUI 后端画在屏幕上。**同�
 
 from __future__ import annotations
 
-from .. import config, console
+from .. import config, console, render
 from .text import RESET, strip_ansi, wrap
 
 STREAM_CURSOR = "▍"
@@ -92,13 +98,14 @@ class MessageEntry(Entry):
 
     def _render(self, width: int) -> list[str]:
         prefix = console.colorize("你 > ", console.GREEN) if self.role == "user" else console.colorize("[回答] ", console.GREEN)
-        body = "".join(self.answer)
+        body = render.merge_consecutive_newlines("".join(self.answer))
         if self.streaming and self.role != "user":
             body += STREAM_CURSOR
         lines = wrap(prefix + body, width)
 
         reasoning = "".join(self.reasoning)
         if reasoning and config.SHOW_REASONING:
+            reasoning = render.merge_consecutive_newlines(reasoning)
             head = console.colorize("[思考] ", console.YELLOW) + console.colorize(reasoning, console.DIM)
             # 不额外插空行：思考和回答是同一次输入的两个产物，隔开就成两段话了
             return wrap(head, width) + lines

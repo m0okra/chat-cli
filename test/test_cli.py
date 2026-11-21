@@ -601,6 +601,85 @@ class PlainMessageSpacingTests(unittest.TestCase):
     def test_empty_message_prints_nothing(self) -> None:
         self.assertEqual(self.render([("", True)]), "")
 
+    def test_merges_answer_newlines_across_chunks(self) -> None:
+        self.assertEqual(
+            self.render([("答案\n", False), ("\n\n", False), ("尾", False)]),
+            "\n[回答] 答案\n尾\n",
+        )
+
+    def test_merges_reasoning_newlines_across_chunks(self) -> None:
+        self.assertEqual(
+            self.render([
+                ("想", True),
+                ("\n\n", True),
+                ("进一步", True),
+                ("答案", False),
+            ]),
+            "\n[思考] 想\n进一步\n[回答] 答案\n",
+        )
+
+    def test_switch_off_keeps_every_newline(self) -> None:
+        with mock.patch.object(config, "MERGE_CONSECUTIVE_NEWLINES", False):
+            rendered = self.render([("a\n", False), ("\n\n", False), ("b", False)])
+        self.assertEqual(rendered, "\n[回答] a\n\n\nb\n")
+
+
+class NewlineMergeTests(ChatTestBase):
+    """连续换行只在渲染层合并：会话存档与 /export 保留原文。"""
+
+    def multiline_stream(self, messages):
+        yield "reasoning", "想\n\n想二"
+        yield "content", "答\n\n答二"
+        yield "finish", "stop"
+
+    def test_plain_render_merges_but_session_keeps_raw(self) -> None:
+        api.stream_chat = self.multiline_stream
+        code, out = self.run_cli(["问", "/exit"])
+
+        self.assertEqual(code, 0)
+        self.assertIn("[思考] 想\n想二", out)
+        self.assertIn("[回答] 答\n答二", out)
+        self.assertNotIn("[回答] 答\n\n答二", out)
+        message = self.messages()[-1]["message"]
+        self.assertEqual(message["reasoning"], "想\n\n想二")
+        self.assertEqual(message["content"], "答\n\n答二")
+
+    def test_replay_merges_but_export_keeps_raw(self) -> None:
+        api.stream_chat = self.multiline_stream
+        self.run_cli(["问", "/export", "/exit"])
+
+        exports = sorted(config.EXPORTS_DIR.glob("*.md"))
+        self.assertEqual(len(exports), 1, exports)
+        self.assertEqual(
+            exports[0].read_text(encoding="utf-8"),
+            "[user] 问\n\n[assistant] 答\n\n答二\n",
+        )
+
+        _code, out = self.run_cli(["/exit"], argv=["--continue"])
+        self.assertIn("[思考] 想\n想二", out)
+        self.assertIn("[回答] 答\n答二", out)
+        self.assertNotIn("[回答] 答\n\n答二", out)
+
+    def test_replay_merges_user_content(self) -> None:
+        self.run_cli(["问一\n\n问二", "/exit"])
+        self.assertEqual(self.messages()[0]["message"]["content"], "问一\n\n问二")
+
+        _code, out = self.run_cli(["/exit"], argv=["--continue"])
+        self.assertIn("你 > 问一\n问二", out)
+        self.assertNotIn("你 > 问一\n\n问二", out)
+
+    def test_switch_off_keeps_plain_output_raw(self) -> None:
+        def stream(messages):
+            yield "content", "答\n\n答二"
+            yield "finish", "stop"
+
+        api.stream_chat = stream
+        with mock.patch.object(config, "MERGE_CONSECUTIVE_NEWLINES", False):
+            code, out = self.run_cli(["问", "/exit"])
+
+        self.assertEqual(code, 0)
+        self.assertIn("[回答] 答\n\n答二", out)
+
 
 class CloneCommandTests(ChatTestBase):
     """`/clone`：把当前活动分支复制成新会话，原文件与分支外的记录都不受影响。"""

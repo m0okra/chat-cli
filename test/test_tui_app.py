@@ -11,9 +11,11 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from chatcli import config  # noqa: E402
 from chatcli.tui.app import App, NullDock, StatusInfo  # noqa: E402
 from chatcli.tui.terminal import FakeTerminal  # noqa: E402
 from chatcli.tui.text import strip_ansi, visible_width  # noqa: E402
@@ -99,6 +101,34 @@ class TranscriptTests(unittest.TestCase):
         narrow = transcript.height(4)
         self.assertEqual(wide, 1)
         self.assertEqual(narrow, 3)
+
+
+class MessageNewlineMergeTests(unittest.TestCase):
+    """消息渲染时合并连续换行；思考与回答各并各的。"""
+
+    def message(self, role: str, text: str = "", reasoning: str = "") -> MessageEntry:
+        entry = MessageEntry(role)
+        if reasoning:
+            entry.append(reasoning, reasoning=True)
+        entry.append(text)
+        entry.finish()
+        return entry
+
+    def test_user_body_merges_consecutive_newlines(self) -> None:
+        entry = self.message("user", "第一段\n\n第二段")
+        self.assertEqual(entry.render(40), ["你 > 第一段", "第二段"])
+
+    def test_reasoning_and_answer_merge_independently(self) -> None:
+        entry = self.message("assistant", "答一\n\n答二", reasoning="想一\n\n想二")
+        self.assertEqual(
+            entry.render(40),
+            ["[思考] 想一", "想二", "[回答] 答一", "答二"],
+        )
+
+    def test_switch_off_keeps_blank_lines(self) -> None:
+        entry = self.message("user", "第一段\n\n第二段")
+        with mock.patch.object(config, "MERGE_CONSECUTIVE_NEWLINES", False):
+            self.assertEqual(entry.render(40), ["你 > 第一段", "", "第二段"])
 
 
 class MessageSpacingTests(unittest.TestCase):
