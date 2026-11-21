@@ -144,10 +144,6 @@ def print_transcript(session: Session, last: int = 0) -> None:
     ui.current().block(built[0])
 
 
-def _sampling_line() -> str:
-    return presets.sampling_line()
-
-
 def print_session_brief(session: Session, is_new: bool) -> None:
     lines: list[str] = []
     if is_new:
@@ -171,17 +167,17 @@ def print_session_brief(session: Session, is_new: bool) -> None:
                 console.CYAN,
             )
         )
-    lines.append(console.colorize(f"预设 {_sampling_line()}", console.CYAN))
+    lines.append(console.colorize(presets.summary(), console.CYAN))
     ui.current().block("\n".join(lines))
 
 
 def announce_resumed(session: Session) -> None:
-    """继续/切换会话后的开场：报告已恢复的状态、会话摘要、历史正文。
+    """继续/切换会话后的开场：会话摘要 + 历史正文。
 
     运行时状态的恢复（preset 文件 + 思考开关）由调用方先做（`presets.use_for_session`），
-    因为失败时应该留在原会话/不启动，而不是先切过去再报错。
+    因为失败时应该留在原会话/不启动，而不是先切过去再报错。恢复结果不再单独提一行：
+    下面的摘要里已经有一条 `预设 … · 思考 …`，重复三遍会把进场信息撑爆。
     """
-    ui.current().notice(f"已恢复上次设置：预设 {_sampling_line()}", console.CYAN)
     print_session_brief(session, False)
     print_transcript(session)
 

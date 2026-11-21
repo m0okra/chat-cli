@@ -863,8 +863,9 @@ class TreeUserPreviewTests(unittest.TestCase):
 
 
 class HeaderLayoutTests(unittest.TestCase):
-    def test_hint_follows_the_model_line_at_the_top(self) -> None:
-        """操作提示属于顶部进场信息，不能跑到历史回放后面。"""
+    def test_hint_follows_the_title_line_at_the_top(self) -> None:
+        """标题 + 操作提示属于顶部进场信息，不能跑到历史回放后面；
+        具体配置只在下面的会话摘要里出现一次，不占顶部。"""
         term = FakeTerminal(80, 24)
         term.start()
         tui = TuiUI(terminal=term)
@@ -885,8 +886,10 @@ class HeaderLayoutTests(unittest.TestCase):
         finally:
             ui.set_current(previous)
 
-        lines = tui.transcript.all_lines(80)
-        self.assertIn("模型", lines[0])
+        lines = [strip_text(line) for line in tui.transcript.all_lines(80)]
+        self.assertEqual(lines[0], "流式对话 CLI")
+        self.assertNotIn("deepseek-flash", "\n".join(lines[:3]))
+        self.assertIn("输入内容回车发送", lines[1])
         self.assertIn("输入内容回车发送", lines[1])
         self.assertIn("历史记录", "\n".join(lines[2:]))
         self.assertNotIn("输入内容回车发送", "\n".join(lines[2:]))

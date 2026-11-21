@@ -217,7 +217,15 @@ class SessionPersistenceTests(ChatTestBase):
         self.assertEqual(code, 0)
         self.assertEqual(presets.current_name(), "other.json")
         self.assertFalse(presets.thinking())
-        self.assertIn("已恢复上次设置", out)
+        self.assertIn("预设 other.json · openai · 模型 other-model · 思考 关", out)
+        self.assertNotIn("已恢复上次设置", out)
+
+    def test_startup_prints_the_preset_exactly_once(self) -> None:
+        self.run_cli(["问题", "/exit"])
+        code, out = self.run_cli(["/exit"], argv=["--continue"])
+        self.assertEqual(code, 0)
+        self.assertIn("流式对话 CLI", out)
+        self.assertEqual(out.count("预设 deepseek.json"), 1)
 
     def test_set_and_reset_are_gone(self) -> None:
         code, out = self.run_cli(["/set temperature=0.2", "/reset", "/exit"])

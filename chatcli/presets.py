@@ -550,15 +550,6 @@ def summary() -> str:
     )
 
 
-def sampling_line() -> str:
-    """`deepseek.json · openai · 模型 … · 思考 … · temp=…`（会话摘要与恢复提示共用）。"""
-    preset = current()
-    return (
-        f"{preset.name} · {preset.provider} · 模型 {preset.model} · "
-        f"思考 {'开' if _thinking else '关'} · " + compact_sampling(preset.sampling)
-    )
-
-
 def _pad(text: str, width: int) -> str:
     return console.pad_display(console.truncate_display(text, width), width)
 

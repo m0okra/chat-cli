@@ -103,14 +103,13 @@ def note_model_preset_ignored(args: argparse.Namespace) -> None:
 
 
 def print_header(session, is_new: bool) -> None:
-    """两种模式共用的进场信息（走 ui，所以进 transcript 或 stdout 都行）。"""
-    preset = presets.current()
-    ui.current().notice(
-        f"预设 {preset.name} · {preset.provider} · 模型 {preset.model}  ·  "
-        f"{preset.base_url or '(base_url 未填)'}",
-        console.CYAN,
-    )
-    # 操作提示紧跟在模型行后面，属于页面顶部的进场信息；
+    """两种模式共用的进场信息（走 ui，所以进 transcript 或 stdout 都行）。
+
+    顶部只放固定标题：具体配置（preset / 模型 / base_url）在下面的会话摘要里
+    已经有一行，`/params` 才是看细节的地方，进场时不重复。
+    """
+    ui.current().notice("流式对话 CLI", console.CYAN)
+    # 操作提示紧跟在标题后面，属于页面顶部的进场信息；
     # 不能放到历史回放之后，否则长会话一启动就把它压在屏幕最底下。
     ui.current().notice("输入内容回车发送；/tree 会话树，/edit 编辑历史，/resume 切换会话，/help 帮助", console.CYAN)
     if is_new:
