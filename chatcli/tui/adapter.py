@@ -60,6 +60,11 @@ class ToggleTree:
 
 
 @dataclass(frozen=True)
+class RotatePreset:
+    """Ctrl+P：按文件名开序轮换模型预设（仅 TUI）。"""
+
+
+@dataclass(frozen=True)
 class EditSubmit:
     """编辑模式里按 Enter 提交的被改文本。"""
 
@@ -71,7 +76,9 @@ class CancelEdit:
     """编辑模式里按 Esc：退出模式、清空输入，并恢复进入前的分支/画面。"""
 
 
-HighLevel = Submit | Interrupt | Exit | ToggleTree | EditSubmit | CancelEdit
+HighLevel = (
+    Submit | Interrupt | Exit | ToggleTree | RotatePreset | EditSubmit | CancelEdit
+)
 
 
 @dataclass
@@ -258,6 +265,11 @@ class TuiUI:
             return
         if name in {"pgup", "pgdn"}:
             self.app.scroll_page(1 if name == "pgdn" else -1)
+            return
+
+        if name == "ctrl+p" and not self.edit_mode:
+            # 轮换模型预设：只改运行时，落盘要等下一条消息（见 presets.persist_if_dirty）
+            handler(RotatePreset())
             return
 
         result = self.editor.handle(event.data)

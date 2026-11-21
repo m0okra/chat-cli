@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-from . import api, config, console, sampling, ui
+from . import api, config, console, presets, ui
 from .sessions import Session, node_label
 
 
@@ -113,9 +113,6 @@ def assistant_extra(result: dict, status: str | None = None) -> dict:
             "elapsed": round(result["elapsed"], 3),
             "ttft": None if result["ttft"] is None else round(result["ttft"], 3),
         },
-        "model": config.MODEL,
-        "provider": config.PROVIDER,
-        "sampling": sampling.snapshot(),
     }
     if result.get("reasoning"):
         extra["reasoning"] = result["reasoning"]
@@ -133,7 +130,11 @@ def begin_turn(session: Session, text: str) -> tuple[str | None, dict, list[dict
 
     必须在**主线程**调 —— 它会写 jsonl。网络部分（`run_turn`）可以拿到 worker 线程里跑，
     但结果必须回到主线程交给 `finish_turn()`，否则 `/tree` 可能在写一半时读到会话。
+
+    Ctrl+P 的预设轮换只改了运行时状态（`presets.is_dirty()`），到这一轮真正落盘时
+    才写进会话：先追加 setting，再写 user 消息，两者描述同一轮的状态。
     """
+    presets.persist_if_dirty(session)
     parent = session.leaf
     user_entry = session.append_message("user", text)
     messages = [{"role": "system", "content": session.system_prompt}] + session.context_messages()

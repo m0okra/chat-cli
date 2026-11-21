@@ -15,7 +15,7 @@ import threading
 
 import requests
 
-from . import config, providers, sampling
+from . import config, presets, providers
 from .providers.base import Context
 
 
@@ -44,23 +44,28 @@ def is_cancelled() -> bool:
 
 
 def active_provider():
-    """当前 `CHAT_PROVIDER` 对应的适配器（非法值在这里报出可用列表）。"""
-    return providers.get(config.PROVIDER)
+    """当前 preset 的 `provider` 对应的适配器（非法值在这里报出可用列表）。"""
+    return providers.get(presets.current().provider)
 
 
 def build_context(messages: list[dict]) -> Context:
-    """把当前生效的配置拍平成适配器只读的 Context。"""
+    """把当前生效的配置拍平成适配器只读的 Context。
+
+    每轮重新取 `presets.current()`：preset 文件是唯一配置来源，改完文件不必重启。
+    思考开关取运行时值（会话级），不是文件里的 `enabled`。
+    """
+    preset = presets.current()
     return Context(
         messages=messages,
-        model=config.MODEL,
-        base_url=config.BASE_URL,
-        api_key=config.API_KEY,
-        max_tokens=config.MAX_TOKENS,
-        sampling=sampling.active(),
-        thinking=sampling.thinking(),
-        thinking_budget=config.THINKING_BUDGET,
-        thinking_level=config.THINKING_LEVEL,
-        thinking_effort=config.THINKING_EFFORT,
+        model=preset.model,
+        base_url=preset.base_url,
+        api_key=preset.api_key,
+        max_tokens=preset.max_tokens,
+        sampling=preset.sampling,
+        thinking=presets.thinking(),
+        thinking_budget=preset.thinking["budget"],
+        thinking_level=preset.thinking["level"],
+        thinking_effort=preset.thinking["effort"],
     )
 
 

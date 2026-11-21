@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import config, console, providers, sampling, ui
+from . import config, console, presets, ui
 from .edit import EditTarget, begin_edit
 from .export import write_branch_markdown
 from .sessions import Session, SessionError, pick_session
@@ -27,15 +27,15 @@ HELP_TEXT = """\
 /resume          列出已保存会话并切换
 /session         显示当前会话信息
 /system          显示本会话存档的系统提示词
-/params          显示当前采样参数与当前协议实际发送的键（* = 被 /set 覆盖）
-/set k=v [k=v…]  现场改采样参数，如 /set presence_penalty=1.8 temperature=0.9
-/preset [名字]   列出/切换采样预设（think / think-code / instruct / instruct-reason）
-/reset           清掉 /set 覆盖，回到预设值
-/think on|off    开关思考模式（切换思考/非思考）
+/params          显示当前 preset（协议/模型/密钥状态/生效采样与会被丢弃的键）
+/preset [文件名] 切换模型预设；不带参数时在浮窗里选（TUI；行模式必须给文件名）
+/think on|off    开关思考模式（会话级，随会话存档）
 /help            显示本帮助
 
+preset 文件决定 base_url / api_key / 协议 / 模型 / max_tokens / 思考强度 / 采样。
 选中 user 节点会把原文放进输入区；**发送时**才从它的父节点分叉。
-注意：/set 的调整会随下一次回答存档，继续会话时自动恢复。不要用两个进程写同一会话。
+TUI 下 Ctrl+P 按文件名轮换 preset，但只在下一轮真正生成时才写进会话；
+现场调参的命令已移除，改参数请直接编辑 presets/*.json。
 """
 
 # 输入区 `/` 补全用的命令表（与 HELP_TEXT 保持一致，只多不少）
@@ -49,10 +49,8 @@ COMMAND_HINTS: list[tuple[str, str]] = [
     ("/resume", "列出已保存会话并切换"),
     ("/session", "当前会话信息"),
     ("/system", "显示存档的系统提示词"),
-    ("/params", "当前采样参数"),
-    ("/set", "改采样参数，如 /set temperature=0.9"),
-    ("/preset", "列出/切换采样预设"),
-    ("/reset", "清掉 /set 覆盖"),
+    ("/params", "当前 preset 与生效采样"),
+    ("/preset", "切换模型预设（Ctrl+P 轮换）"),
     ("/think", "开关思考模式 on|off"),
     ("/help", "显示帮助"),
 ]
@@ -80,6 +78,52 @@ class ChatState:
     running: bool = True
 
 
+def switch_preset(state: ChatState, name: str) -> bool:
+    """显式切换 preset（`/preset`）：立即生效并写进会话。失败时保持原样。"""
+    try:
+        preset = presets.activate(name)
+    except presets.PresetError as exc:
+        ui.current().notice(f"[无法切换] {exc}", console.RED)
+        return False
+    presets.persist(state.session)
+    ui.current().notice(
+        f"[已切换预设] {presets.summary()} · {presets.compact_sampling(preset.sampling)}",
+        console.CYAN,
+    )
+    return True
+
+
+def rotate_preset() -> bool:
+    """Ctrl+P 轮换：只改运行时（dirty），等下一条消息落盘时再写进会话。
+
+    不往转录区打 notice——那会在一堆轮换里堆满屏幕；反馈走状态行右侧的 flash（
+    plain 后端的 flash 会退化成 notice，但 Ctrl+P 本来只在 TUI 里存在）。
+    """
+    result = presets.rotate()
+    if result is None:
+        ui.current().flash("没有可用的预设文件")
+        return False
+    preset, skipped = result
+    skipped_text = f"（跳过 {skipped} 个无效）" if skipped else ""
+    ui.current().flash(f"预设 {preset.name}{skipped_text}")
+    return True
+
+
+def apply_think(state: ChatState, mode: str) -> None:
+    """`/think on|off`：会话级开关，显式命令→立即写进会话。"""
+    if mode not in {"on", "off"}:
+        ui.current().notice(
+            f"[用法] /think on|off　当前：{'on' if presets.thinking() else 'off'}",
+            console.CYAN,
+        )
+        return
+    presets.set_thinking(mode == "on")
+    presets.persist(state.session)
+    ui.current().notice(
+        f"[思考模式] {'开' if presets.thinking() else '关'}", console.CYAN
+    )
+
+
 def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
     """处理一个 `/命令`；不认识的命令只打一行提示。"""
     if cmd in {"/exit", "/quit", "/q"}:
@@ -92,7 +136,11 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
 
     if cmd == "/new":
         try:
-            new_session = Session.create(config.load_system_prompt())
+            new_session = Session.create(
+                config.load_system_prompt(),
+                model_preset=presets.current_name(),
+                thinking=presets.thinking(),
+            )
         except SystemExit as exc:
             ui.current().notice(f"[无法新建] {exc}", console.RED)
             return state
@@ -101,10 +149,10 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         state.pending_parent = None
         state.branch_pending = False
         state.edit_target = None
+        presets.mark_clean()
         ui.current().clear_transcript()
         ui.current().notice(
-            f"[新会话] {new_session.id}（尚未保存） · 预设 {sampling.current_preset()} · "
-            f"思考 {'开' if sampling.thinking() else '关'}",
+            f"[新会话] {new_session.id}（尚未保存） · {presets.summary()}",
             console.CYAN,
         )
         return state
@@ -116,7 +164,11 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
             )
             return state
         try:
-            cloned = Session.clone_branch(state.session)
+            cloned = Session.clone_branch(
+                state.session,
+                model_preset=presets.current_name(),
+                thinking=presets.thinking(),
+            )
         except SessionError as exc:
             ui.current().notice(f"[无法克隆] {exc}", console.RED)
             return state
@@ -125,6 +177,7 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         state.pending_parent = None
         state.branch_pending = False
         state.edit_target = None
+        presets.mark_clean()
         ui.current().clear_transcript()
         name = cloned.path.name if cloned.path else "未保存"
         ui.current().notice(
@@ -135,6 +188,15 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
     if cmd == "/resume":
         picked = pick_session(state.session)
         if picked is None:
+            return state
+        # 先恢复 preset（失败就留在原会话），再真的切过去
+        try:
+            presets.use_for_session(picked)
+        except presets.PresetBootstrap as exc:
+            ui.current().notice(f"[无法恢复] {exc}", console.RED)
+            return state
+        except presets.PresetError as exc:
+            ui.current().notice(f"[无法恢复] {exc}", console.RED)
             return state
         state.session = picked
         state.pending_parent = None
@@ -165,34 +227,33 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         return state
 
     if cmd == "/params":
-        sampling.print_params(providers.sampling_keys(config.PROVIDER))
-        return state
-
-    if cmd == "/set":
-        sampling.apply_set(arg)
+        presets.print_params()
         return state
 
     if cmd == "/preset":
         if arg:
-            sampling.apply_preset(arg)
-        else:
-            lines = [console.colorize("预设：", console.CYAN)]
-            for key, params in sampling.SAMPLING_PRESETS.items():
-                flag = " ←当前" if key == sampling.current_preset() else ""
-                lines.append(f"  {key:<16}{sampling.compact_sampling(params)}{flag}")
+            switch_preset(state, arg)
+            return state
+        if ui.is_plain():
+            lines = [
+                console.colorize("/preset <文件名>（行模式不支持选择浮窗）", console.CYAN),
+                console.colorize("可用预设：", console.CYAN),
+            ]
+            lines.extend(text for _key, text in presets.popup_rows())
             ui.current().block("\n".join(lines))
-        return state
-
-    if cmd == "/reset":
-        sampling.clear_overrides()
-        ui.current().notice(
-            f"[已还原预设] {sampling.current_preset()}：{sampling.compact_sampling(sampling.active())}",
-            console.CYAN,
+            return state
+        choice = ui.current().choose(
+            presets.popup_title(),
+            presets.popup_rows(),
+            "选择预设（回车取消）> ",
+            hint="选择一个预设（Ctrl+P 轮换）",
         )
+        if choice:
+            switch_preset(state, choice)
         return state
 
     if cmd == "/think":
-        sampling.apply_think(arg)
+        apply_think(state, arg)
         return state
 
     if cmd == "/edit":

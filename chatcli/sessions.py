@@ -1,13 +1,20 @@
 # -*- coding: utf-8 -*-
 """会话存储：一条会话 = 一个 JSONL 文件，entries 通过 id/parentId 组成树。
 
-文件格式（version 1）：
-    第 1 行   {"type": "session", ...}   会话头，含系统提示词存档
-    之后      每行一条 entry，type ∈ {message, error, leaf}
+文件格式（version 2）：
+    第 1 行   {"type": "session", ...}   会话头，含系统提示词存档、model_preset、thinking
+    之后      每行一条 entry，type ∈ {message, error, leaf, setting}
 
 会话头只记录与本会话绑定、且无法从运行环境重建的东西（id/时间/提示词存档；
 克隆出来的会话另有 parent_session 记录来源会话 id）。
-模型名不存：它由硬编码 + 环境变量决定，属于进程级配置，不从会话恢复。
+
+**不存具体参数**：模型/协议/采样/思考强度都在 `presets/<model_preset>` 里，会话只记
+一个 preset 文件名（以及会话级的 `thinking` 开关）。会话中途 `/preset` 或 `/think`
+改动了状态就追加一条 `setting` 记录，header 一个字节都不改——保持只追加的写盘纪律。
+载入时 = header 初值 + 按序叠加 `setting`。
+
+v1 的会话（在每个 assistant 消息里存 sampling/model/provider 快照）不再兼容，
+由 scripts/migrate_sessions_v1_to_v2.py 一次性升级。
 
 `config.SESSIONS_DIR` / `config.SESSION_VERSION` 一律按属性访问，别拷贝成局部名。
 
@@ -81,6 +88,9 @@ class Session:
         numeric = [int(e["id"]) for e in entries if str(e.get("id", "")).isdigit()]
         self.next_seq = (max(numeric) if numeric else 0) + 1
         self.leaf: str | None = None
+        # 会话级运行状态：preset 文件名 + 思考开关。load_session 会把 setting 记录叠加上来。
+        self.model_preset: str = str(header.get("model_preset", ""))
+        self.thinking: bool = bool(header.get("thinking", True))
 
     # -- 基本属性 ------------------------------------------------------
     @property
@@ -92,7 +102,9 @@ class Session:
         return str(self.header.get("system_prompt", ""))
 
     @classmethod
-    def create(cls, system_prompt: str) -> "Session":
+    def create(
+        cls, system_prompt: str, *, model_preset: str, thinking: bool
+    ) -> "Session":
         header = {
             "type": "session",
             "version": config.SESSION_VERSION,
@@ -101,11 +113,15 @@ class Session:
             "system_prompt": system_prompt,
             "system_prompt_sha256": sha256(system_prompt),
             "system_prompt_chars": len(system_prompt),
+            "model_preset": model_preset,
+            "thinking": bool(thinking),
         }
         return cls(header, [], None)
 
     @classmethod
-    def clone_branch(cls, source: "Session") -> "Session":
+    def clone_branch(
+        cls, source: "Session", *, model_preset: str, thinking: bool
+    ) -> "Session":
         """把 source 的活动分支复制成一个新会话并立即落盘。
 
         只复制 `source.path_entries()`——从当前 leaf 回溯到根的那一条，分支外的
@@ -114,8 +130,9 @@ class Session:
         数字 id 推导，仍然自洽。
 
         系统提示词沿用 source 的存档（不重读 prompt.md）：这条分支是在那份提示词
-        下产生的。header 里的 parent_session 只记源会话 id，不记路径——`-s <前缀>`
-        本来就按 id 找会话，记路径会在仓库搬移后失效。
+        下产生的。但 preset / 思考开关取**当前运行时**的值（调用方传入）——用户看到
+        的配置就是新会话要用的配置。header 里的 parent_session 只记源会话 id，
+        不记路径——`-s <前缀>` 本来就按 id 找会话，记路径会在仓库搬移后失效。
         """
         path_entries = source.path_entries()
         if not path_entries:
@@ -133,6 +150,8 @@ class Session:
             "system_prompt_sha256": sha256(prompt),
             "system_prompt_chars": len(prompt),
             "parent_session": source.id,
+            "model_preset": model_preset,
+            "thinking": bool(thinking),
         }
         clone = cls(header, copy.deepcopy(path_entries))
         clone.leaf = clone.entries[-1]["id"]
@@ -234,6 +253,25 @@ class Session:
     def append_error(self, message: str, parent_id: str | None) -> dict:
         entry = self._new_entry("error", parentId=parent_id, message=message)
         self._write(entry)
+        return entry
+
+    def set_header_state(self, model_preset: str, thinking: bool) -> None:
+        """会话还没落盘时直接改内存里的初值（避免写出 header 与 setting 打架的文件）。"""
+        if self.path is not None:
+            raise SessionError("会话已落盘，状态变更必须追加 setting 记录")
+        self.header["model_preset"] = model_preset
+        self.header["thinking"] = bool(thinking)
+        self.model_preset = model_preset
+        self.thinking = bool(thinking)
+
+    def append_setting(self, model_preset: str, thinking: bool) -> dict:
+        """追加一条会话级状态（preset + 思考开关）。只追加，不改 header。"""
+        entry = self._new_entry(
+            "setting", model_preset=model_preset, thinking=bool(thinking)
+        )
+        self._write(entry)
+        self.model_preset = model_preset
+        self.thinking = bool(thinking)
         return entry
 
     def set_leaf(self, target_id: str | None) -> None:
@@ -439,6 +477,10 @@ def load_session(path: Path) -> Session:
         raise SessionError("会话头缺少合法的 timestamp")
     if not isinstance(header.get("system_prompt"), str) or not header["system_prompt"].strip():
         raise SessionError("会话头缺少 system_prompt（本版本的会话必须存档系统提示词）")
+    if not isinstance(header.get("model_preset"), str) or not header["model_preset"].strip():
+        raise SessionError("会话头缺少 model_preset（v2 只存预设文件名，不存具体参数）")
+    if not isinstance(header.get("thinking"), bool):
+        raise SessionError("会话头缺少 thinking（应为本版本的思考开关）")
 
     entries: list[dict] = []
     seen: set[str] = set()
@@ -450,7 +492,7 @@ def load_session(path: Path) -> Session:
         if entry_id in seen:
             skipped += 1
             continue
-        if entry.get("type") not in {"message", "error", "leaf"}:
+        if entry.get("type") not in {"message", "error", "leaf", "setting"}:
             continue
         seen.add(entry_id)
         entries.append(entry)
@@ -476,6 +518,17 @@ def load_session(path: Path) -> Session:
         )
         leaf = None
     session.leaf = leaf
+
+    # 按文件顺序叠加 setting 记录（后写的覆盖先写的；缺字段沿用上一个值）
+    for entry in entries:
+        if entry.get("type") != "setting":
+            continue
+        preset_name = entry.get("model_preset")
+        if isinstance(preset_name, str) and preset_name.strip():
+            session.model_preset = preset_name
+        flag = entry.get("thinking")
+        if isinstance(flag, bool):
+            session.thinking = flag
     return session
 
 

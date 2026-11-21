@@ -14,8 +14,8 @@ import json
 from dataclasses import dataclass
 from typing import Callable, Iterator
 
-# llama.cpp 方言那一套键（OpenAI 适配器原样透传）。`sampling.SAMPLER_KEYS` 直接引用
-# 这个集合，所以 /set 能改的键与 openai 会发的键不会漂移。
+# llama.cpp 方言那一套键（OpenAI 适配器原样透传）。`presets.ALL_SAMPLING_KEYS` 取了
+# 三个协议键集合的并集，所以能写进 preset 的键与适配器认识的键不会漂移。
 LLAMA_CPP_SAMPLING_KEYS = frozenset({
     "temperature", "top_p", "top_k", "min_p", "typical_p", "presence_penalty",
     "frequency_penalty", "repeat_penalty", "repeat_last_n", "seed",

@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -21,7 +22,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import main as entry  # noqa: E402
-from chatcli import api, config, sampling  # noqa: E402
+from chatcli import api, config, presets  # noqa: E402
 from chatcli.commands import ChatState  # noqa: E402
 from chatcli.sessions import Session, load_session  # noqa: E402
 from chatcli.tui import adapter  # noqa: E402
@@ -46,6 +47,10 @@ class ScriptedReader:
         return self.script.pop(0) if self.script else []
 
 
+def new_session(prompt: str = "自检提示词") -> Session:
+    return Session.create(prompt, model_preset="test.json", thinking=True)
+
+
 def fake_stream(messages):
     yield "content", "假回答正文"
     yield "usage", {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}
@@ -61,16 +66,20 @@ class RunTuiIntegrationTests(unittest.TestCase):
             config.SESSIONS_DIR,
             config.EXPORTS_DIR,
             config.SYSTEM_PROMPT_FILE,
+            config.PRESETS_DIR,
             api.stream_chat,
-            sampling.current_preset(),
         )
         prompt = base / "prompt.md"
         prompt.write_text("自检提示词", encoding="utf-8")
         config.SESSIONS_DIR = base / "sessions"
         config.EXPORTS_DIR = base / "exports"
         config.SYSTEM_PROMPT_FILE = prompt
+        config.PRESETS_DIR = base / "presets"
+        presets.reset_state()
+        presets.ensure_dir()
+        presets.write_default("test.json", api_key="k", base_url="https://gw.example/v1")
+        presets.activate("test.json")
         api.stream_chat = fake_stream
-        sampling.set_preset("think")
 
         # 按键脚本：第一帧输入 "你好"，第二帧回车，之后空帧（让 worker 有时间跑完）
         self.term = FakeTerminal(60, 16)
@@ -82,8 +91,14 @@ class RunTuiIntegrationTests(unittest.TestCase):
         self.tui = None
 
     def tearDown(self) -> None:
-        config.SESSIONS_DIR, config.EXPORTS_DIR, config.SYSTEM_PROMPT_FILE, api.stream_chat, preset = self._saved
-        sampling.set_preset(preset)
+        (
+            config.SESSIONS_DIR,
+            config.EXPORTS_DIR,
+            config.SYSTEM_PROMPT_FILE,
+            config.PRESETS_DIR,
+            api.stream_chat,
+        ) = self._saved
+        presets.reset_state()
 
     def _patch(self):
         term = self.term
@@ -120,7 +135,7 @@ class RunTuiIntegrationTests(unittest.TestCase):
         return mock.patch.object(adapter, "TuiUI", BoundedTui)
 
     def test_submit_streams_and_persists(self) -> None:
-        state = ChatState(Session.create("自检提示词"))
+        state = ChatState(new_session())
         with self._patch():
             entry.run_tui(state)
 
@@ -137,7 +152,7 @@ class RunTuiIntegrationTests(unittest.TestCase):
         self.assertEqual(messages[1]["message"]["content"], "假回答正文")
 
     def test_session_leaf_points_at_answer(self) -> None:
-        state = ChatState(Session.create("自检提示词"))
+        state = ChatState(new_session())
         with self._patch():
             entry.run_tui(state)
         self.assertIsNotNone(state.session.leaf)
@@ -185,8 +200,40 @@ class RunTuiIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(self.session_messages(path_a), ["A 问", "A 问 的旧回答"])
 
+    def test_ctrl_p_rotates_preset_and_persists_on_next_turn(self) -> None:
+        payload = presets.default_payload(api_key="k2", base_url="https://gw2.example/v1")
+        payload["model"] = "second-model"
+        (config.PRESETS_DIR / "zzz.json").write_text(
+            json.dumps(payload), encoding="utf-8"
+        )
+
+        state = ChatState(new_session())
+        script = [[Key(char)] for char in "你好"] + [[Key("\r")]]
+        script += [[] for _ in range(30)]
+        script += [[Key("\x10")]]                     # Ctrl+P → zzz.json
+        script += [[] for _ in range(4)]
+        script += [[Key(char)] for char in "再见"] + [[Key("\r")]]
+        script += [[] for _ in range(80)]
+        self.reader.script = script
+
+        with self._patch():
+            entry.run_tui(state)
+
+        self.assertEqual(presets.current_name(), "zzz.json")
+        loaded = load_session(list((config.SESSIONS_DIR).glob("*.jsonl"))[0])
+        settings = [e for e in loaded.entries if e.get("type") == "setting"]
+        self.assertEqual(len(settings), 1)
+        self.assertEqual(settings[0]["model_preset"], "zzz.json")
+        self.assertTrue(settings[0]["thinking"])
+        self.assertEqual(loaded.model_preset, "zzz.json")
+
+        # 轮换只 flash，不往转录区堆 notice
+        written = "".join(self.term.raw_writes)
+        self.assertIn("预设 zzz.json", written)
+        self.assertNotIn("[轮换预设]", written)
+
     def make_saved_session(self, prompt: str, question: str) -> Path:
-        session = Session.create(prompt)
+        session = new_session(prompt)
         session.append_message("user", question)
         session.append_message("assistant", f"{question} 的旧回答")
         assert session.path is not None
@@ -205,7 +252,7 @@ class RunTuiIntegrationTests(unittest.TestCase):
         第一帧 Esc 开树，第二帧 Esc 关树 —— 否则 choose() 的嵌套循环会一直等下去。
         """
         self.reader.script = [[Key("\x1b")], [Key("\x1b")]] + [[] for _ in range(20)]
-        state = ChatState(Session.create("自检提示词"))
+        state = ChatState(new_session())
         with self._patch():
             entry.run_tui(state)
         written = "".join(self.term.raw_writes)
@@ -222,7 +269,7 @@ class RunTuiIntegrationTests(unittest.TestCase):
         script += [[] for _ in range(60)]
         self.reader.script = script
 
-        state = ChatState(Session.create("自检提示词"))
+        state = ChatState(new_session())
         with self._patch():
             entry.run_tui(state)
 
@@ -252,7 +299,7 @@ class RunTuiIntegrationTests(unittest.TestCase):
         script += [[] for _ in range(60)]
         self.reader.script = script
 
-        state = ChatState(Session.create("自检提示词"))
+        state = ChatState(new_session())
         with self._patch():
             entry.run_tui(state)
 
@@ -274,7 +321,7 @@ class RunTuiIntegrationTests(unittest.TestCase):
         script += [[] for _ in range(40)]
         self.reader.script = script
 
-        state = ChatState(Session.create("自检提示词"))
+        state = ChatState(new_session())
         with self._patch():
             entry.run_tui(state)
 

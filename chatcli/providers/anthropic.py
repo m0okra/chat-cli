@@ -4,7 +4,7 @@
 要点：
 - 系统提示词是顶层 `system`，不能留在 messages 里；
 - 消息内容是 content block 数组，`assistant` 角色名不变；
-- `max_tokens` 必填，思考预算用 `config.THINKING_BUDGET` 原样下发；
+- `max_tokens` 必填，思考预算用 preset 的 `thinking.budget` 原样下发；
 - 思考开启时 `temperature` / `top_p` / `top_k` 一律不发（协议层不兼容）。
 """
 

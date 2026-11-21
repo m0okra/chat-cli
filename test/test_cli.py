@@ -24,8 +24,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import main as entry  # noqa: E402  仓库根的入口模块
-from chatcli import api, config, export, sampling, sessions, transcript, tree  # noqa: E402
+from chatcli import api, config, export, presets, sessions, transcript, tree  # noqa: E402
 from chatcli.commands import HELP_TEXT  # noqa: E402
+from chatcli.turn import begin_turn  # noqa: E402
 
 
 def read_jsonl(path: Path) -> list[dict]:
@@ -37,6 +38,9 @@ def read_jsonl(path: Path) -> list[dict]:
 
 
 class ChatTestBase(unittest.TestCase):
+    # 子类可以关掉，用测试自己控制 presets/ 的初始状态（空目录引导的用例）
+    WRITE_PRESETS = True
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -45,35 +49,38 @@ class ChatTestBase(unittest.TestCase):
         self.prompt_file = base / "prompt.md"
         self.prompt_file.write_text("TEST SYSTEM PROMPT", encoding="utf-8")
         self.sessions_dir = base / "sessions"
+        self.presets_dir = base / "presets"
 
         self._saved = {
             "SYSTEM_PROMPT_FILE": config.SYSTEM_PROMPT_FILE,
             "SESSIONS_DIR": config.SESSIONS_DIR,
             "EXPORTS_DIR": config.EXPORTS_DIR,
+            "PRESETS_DIR": config.PRESETS_DIR,
             "stream_chat": api.stream_chat,
-            "preset": sampling.current_preset(),
-            "overrides": sampling.overrides(),
-            "thinking": sampling.thinking(),
         }
         config.SYSTEM_PROMPT_FILE = self.prompt_file
         config.SESSIONS_DIR = self.sessions_dir
         config.EXPORTS_DIR = base / "exports"
-        sampling.set_preset("think")
-        sampling.clear_overrides()
-        sampling.set_thinking(True)
+        config.PRESETS_DIR = self.presets_dir
+        presets.reset_state()
+        presets.ensure_dir()
+        if self.WRITE_PRESETS:
+            presets.write_default(
+                "deepseek.json", api_key="test-key-3", base_url="https://gw.example/v1"
+            )
+            presets.activate("deepseek.json")
         api.stream_chat = self._fake_stream
 
         self.requests: list[list[dict]] = []
+        self.last_stderr = ""
 
     def tearDown(self) -> None:
         config.SYSTEM_PROMPT_FILE = self._saved["SYSTEM_PROMPT_FILE"]
         config.SESSIONS_DIR = self._saved["SESSIONS_DIR"]
         config.EXPORTS_DIR = self._saved["EXPORTS_DIR"]
+        config.PRESETS_DIR = self._saved["PRESETS_DIR"]
         api.stream_chat = self._saved["stream_chat"]
-        sampling.set_preset(self._saved["preset"])
-        sampling.clear_overrides()
-        sampling.apply_overrides(self._saved["overrides"])
-        sampling.set_thinking(self._saved["thinking"])
+        presets.reset_state()
 
     # -- helpers -------------------------------------------------------
     def _fake_stream(self, messages):
@@ -83,9 +90,23 @@ class ChatTestBase(unittest.TestCase):
         yield "usage", {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
         yield "finish", "stop"
 
+    def add_preset(self, name: str, **fields) -> Path:
+        """另写一份 preset（默认与 deepseek.json 同源，可覆盖任意字段）。"""
+        payload = presets.default_payload(
+            api_key="test-key-3", base_url="https://gw.example/v1"
+        )
+        payload.update(fields)
+        path = self.presets_dir / name
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def settings(self, path: Path | None = None) -> list[dict]:
+        return [obj for obj in self.objects(path) if obj.get("type") == "setting"]
+
     def run_cli(self, lines: list[str], argv: list[str] | None = None) -> tuple[int, str]:
         iterator = iter(lines)
         output = io.StringIO()
+        errors = io.StringIO()
 
         def fake_input(prompt: str = "") -> str:
             print(prompt, end="")
@@ -94,8 +115,11 @@ class ChatTestBase(unittest.TestCase):
             except StopIteration:
                 raise EOFError
 
-        with mock.patch("builtins.input", fake_input), redirect_stdout(output):
+        with mock.patch("builtins.input", fake_input), redirect_stdout(output), mock.patch(
+            "sys.stderr", errors
+        ):
             code = entry.main(argv or [])
+        self.last_stderr = errors.getvalue()
         return code, output.getvalue()
 
     def session_files(self) -> list[Path]:
@@ -124,8 +148,10 @@ class SessionPersistenceTests(ChatTestBase):
         objects = self.objects()
         header = objects[0]
         self.assertEqual(header["type"], "session")
-        self.assertEqual(header["version"], 1)
-        # 模型由硬编码/环境变量决定，不进会话文件
+        self.assertEqual(header["version"], 2)
+        self.assertEqual(header["model_preset"], "deepseek.json")
+        self.assertTrue(header["thinking"])
+        # 具体参数不进会话文件：模型/协议/采样只在 preset 里
         self.assertNotIn("model", header)
         self.assertEqual(header["system_prompt"], "TEST SYSTEM PROMPT")
         self.assertEqual(
@@ -141,7 +167,8 @@ class SessionPersistenceTests(ChatTestBase):
         self.assertEqual(messages[1]["message"]["content"], "回答内容")
         self.assertEqual(messages[1]["message"]["reasoning"], "思考内容")
         self.assertEqual(messages[1]["message"]["usage"]["total_tokens"], 15)
-        self.assertEqual(messages[1]["message"]["sampling"]["preset"], "think")
+        for field in ("sampling", "model", "provider"):
+            self.assertNotIn(field, messages[1]["message"])
         self.assertIn("回答内容", out)
 
     def test_no_file_before_first_message(self) -> None:
@@ -177,20 +204,26 @@ class SessionPersistenceTests(ChatTestBase):
         )
         self.assertEqual(set(first_words), {"甲", "乙"})
 
-    def test_session_restores_sampling(self) -> None:
-        self.run_cli(["/set temperature=0.42", "/think off", "问题", "/exit"])
-        self.assertAlmostEqual(sampling.overrides()["temperature"], 0.42)
-        self.assertFalse(sampling.thinking())
+    def test_session_restores_preset_and_thinking(self) -> None:
+        self.add_preset("other.json", model="other-model")
+        self.run_cli(["/preset other.json", "/think off", "问题", "/exit"])
 
-        sampling.set_preset("think")
-        sampling.clear_overrides()
-        sampling.set_thinking(True)
+        # 模拟重启：运行时回到默认 preset + 思考开
+        presets.reset_state()
+        presets.activate("deepseek.json")
+        self.assertTrue(presets.thinking())
 
         code, out = self.run_cli(["/exit"], argv=["--continue"])
         self.assertEqual(code, 0)
-        self.assertAlmostEqual(sampling.overrides()["temperature"], 0.42)
-        self.assertFalse(sampling.thinking())
+        self.assertEqual(presets.current_name(), "other.json")
+        self.assertFalse(presets.thinking())
         self.assertIn("已恢复上次设置", out)
+
+    def test_set_and_reset_are_gone(self) -> None:
+        code, out = self.run_cli(["/set temperature=0.2", "/reset", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertIn("[未知命令] /set", out)
+        self.assertIn("[未知命令] /reset", out)
 
     def test_corrupt_line_is_skipped(self) -> None:
         self.run_cli(["问题", "/exit"])
@@ -466,7 +499,11 @@ class TreeRenderingTests(ChatTestBase):
         return tree.tree_lines(session, user_only=user_only)
 
     def test_empty_start_only(self) -> None:
-        lines = tree.tree_lines(sessions.Session.create("TEST SYSTEM PROMPT"))
+        lines = tree.tree_lines(
+            sessions.Session.create(
+                "TEST SYSTEM PROMPT", model_preset="deepseek.json", thinking=True
+            )
+        )
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("● [0] 空起点"))
         self.assertTrue(lines[0].endswith("← 当前"))
@@ -746,7 +783,9 @@ class CloneCommandTests(ChatTestBase):
         header = self.objects(self.clone_of(source))[0]
 
         self.assertEqual(header["type"], "session")
-        self.assertEqual(header["version"], 1)
+        self.assertEqual(header["version"], 2)
+        self.assertEqual(header["model_preset"], "deepseek.json")
+        self.assertTrue(header["thinking"])
         self.assertNotEqual(header["id"], source_header["id"])
         self.assertIsNotNone(sessions.parse_dt(header["timestamp"]))
         self.assertGreaterEqual(
@@ -894,7 +933,9 @@ class ExportCommandTests(ChatTestBase):
         self.assertNotIn(b"\r", target.read_bytes())
 
     def test_falls_back_to_header_timestamp_for_unsaved_session(self) -> None:
-        header = sessions.Session.create("提示词").header
+        header = sessions.Session.create(
+            "提示词", model_preset="deepseek.json", thinking=True
+        ).header
         entries = [
             {
                 "type": "message",
@@ -1034,13 +1075,15 @@ class PromptFileTests(ChatTestBase):
 
     def test_missing_or_empty_file_fails_before_writing(self) -> None:
         missing = self.prompt_file.parent / "not-there.md"
-        with self.assertRaises(SystemExit):
-            self.run_cli(["问题", "/exit"], argv=["-p", str(missing)])
+        code, _out = self.run_cli(["问题", "/exit"], argv=["-p", str(missing)])
+        self.assertEqual(code, 1)
+        self.assertIn("找不到系统提示词文件", self.last_stderr)
         self.assertEqual(self.session_files(), [])
 
         empty = self.custom_prompt("   \n", "empty.md")
-        with self.assertRaises(SystemExit):
-            self.run_cli(["问题", "/exit"], argv=["-p", str(empty)])
+        code, _out = self.run_cli(["问题", "/exit"], argv=["-p", str(empty)])
+        self.assertEqual(code, 1)
+        self.assertIn("系统提示词文件是空的", self.last_stderr)
         self.assertEqual(self.session_files(), [])
 
     def test_missing_file_exits_nonzero_in_real_cli(self) -> None:
@@ -1059,8 +1102,10 @@ class PromptFileTests(ChatTestBase):
         self.assertIn("找不到系统提示词文件", result.stderr)
 
     def test_directory_is_not_a_prompt_file(self) -> None:
-        with self.assertRaises(SystemExit):
-            self.run_cli(["问题", "/exit"], argv=["-p", str(self.prompt_file.parent)])
+        code, _out = self.run_cli(
+            ["问题", "/exit"], argv=["-p", str(self.prompt_file.parent)]
+        )
+        self.assertEqual(code, 1)
         self.assertEqual(self.session_files(), [])
 
     def test_status_line_names_current_file(self) -> None:
@@ -1138,6 +1183,174 @@ class ResumeHintTests(ChatTestBase):
         self.assertEqual(out.count("继续本会话"), 1)
 
 
+class PresetCommandTests(ChatTestBase):
+    """`-m` / `/preset` / `/params` / `/think` 在行模式下的行为。"""
+
+    def test_default_preset_is_first_by_filename(self) -> None:
+        self.add_preset("aaa.json", model="aaa-model")
+        code, out = self.run_cli(["/params", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertIn("预设 aaa.json", out)
+        self.assertIn("aaa-model", out)
+
+    def test_model_preset_flag_selects_file(self) -> None:
+        self.add_preset("other.json", model="other-model")
+        code, out = self.run_cli(["问题", "/params", "/exit"], argv=["-m", "other"])
+        self.assertEqual(code, 0)
+        self.assertIn("预设 other.json", out)
+        self.assertIn("other-model", out)
+        self.assertEqual(self.objects()[0]["model_preset"], "other.json")
+
+    def test_model_preset_ignored_on_resume(self) -> None:
+        self.add_preset("other.json", model="other-model")
+        self.run_cli(["问题", "/exit"])
+        code, out = self.run_cli(["/exit"], argv=["--continue", "-m", "other.json"])
+        self.assertEqual(code, 0)
+        self.assertIn("已忽略", out)
+        self.assertEqual(presets.current_name(), "deepseek.json")
+
+    def test_preset_without_argument_lists_names_in_plain_mode(self) -> None:
+        self.add_preset("other.json")
+        code, out = self.run_cli(["/preset", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertIn("行模式不支持", out)
+        self.assertIn("deepseek.json", out)
+        self.assertIn("other.json", out)
+
+    def test_preset_switch_is_persisted_as_setting(self) -> None:
+        self.add_preset("other.json", model="other-model")
+        self.run_cli(["问题", "/preset other.json", "/exit"])
+        records = self.settings()
+        self.assertEqual(records[-1]["model_preset"], "other.json")
+        self.assertTrue(records[-1]["thinking"])
+        header = self.objects()[0]
+        self.assertEqual(header["model_preset"], "deepseek.json")   # header 不动
+        self.assertEqual(
+            sessions.load_session(self.only_session()).model_preset, "other.json"
+        )
+
+    def test_unknown_preset_keeps_the_current_one(self) -> None:
+        code, out = self.run_cli(["/preset nope", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertIn("无法切换", out)
+        self.assertEqual(presets.current_name(), "deepseek.json")
+
+    def test_preset_rejects_paths(self) -> None:
+        code, out = self.run_cli(["/preset ../deepseek.json", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertIn("不能带路径", out)
+        self.assertEqual(presets.current_name(), "deepseek.json")
+
+    def test_params_masks_the_key(self) -> None:
+        code, out = self.run_cli(["/params", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertIn("已设置（10 字符）", out)
+        self.assertNotIn("test-key-3", out)
+        self.assertIn("base_url", out)
+
+    def test_think_on_unsaved_session_rewrites_header(self) -> None:
+        self.run_cli(["/think off", "问题", "/exit"])
+        header = self.objects()[0]
+        self.assertFalse(header["thinking"])
+        self.assertEqual(self.settings(), [])
+
+    def test_think_after_saving_appends_setting(self) -> None:
+        self.run_cli(["问题", "/think off", "/exit"])
+        records = self.settings()
+        self.assertFalse(records[-1]["thinking"])
+        self.assertEqual(records[-1]["model_preset"], "deepseek.json")
+
+    def test_rotate_persists_only_when_a_turn_starts(self) -> None:
+        self.add_preset("other.json")
+        self.run_cli(["问题", "/exit"])
+        path = self.only_session()
+        session = sessions.load_session(path)
+        presets.use_for_session(session)
+
+        rotated, skipped = presets.rotate()
+        self.assertEqual(rotated.name, "other.json")
+        self.assertEqual(skipped, 0)
+        self.assertTrue(presets.is_dirty())
+        self.assertEqual(self.settings(path), [])   # 还没落盘
+
+        begin_turn(session, "下一句")
+        records = self.settings(path)
+        self.assertEqual(records[-1]["model_preset"], "other.json")
+        self.assertFalse(presets.is_dirty())
+
+    def test_rotate_skips_broken_files(self) -> None:
+        (self.presets_dir / "broken.json").write_text("{", encoding="utf-8")
+        rotated, skipped = presets.rotate()
+        self.assertEqual(rotated.name, "deepseek.json")
+        self.assertEqual(skipped, 1)
+
+    def test_broken_first_preset_is_a_hard_error(self) -> None:
+        (self.presets_dir / "aaa.json").write_text("{", encoding="utf-8")
+        code, _out = self.run_cli(["问题", "/exit"])
+        self.assertEqual(code, 1)
+        self.assertIn("JSON 语法错误", self.last_stderr)
+        self.assertEqual(self.session_files(), [])
+
+    def test_resume_falls_back_when_recorded_preset_is_broken(self) -> None:
+        self.add_preset("other.json", model="other-model")
+        # 会话指向 other.json，但那个文件已损坏；deepseek.json 是第一个可用的
+        self.run_cli(["问题", "/preset other.json", "/exit"])
+        (self.presets_dir / "other.json").write_text("{", encoding="utf-8")
+
+        code, out = self.run_cli(["/exit"], argv=["--continue"])
+        self.assertEqual(code, 0)
+        self.assertIn("预设失效", out)
+        self.assertEqual(presets.current_name(), "deepseek.json")
+        # 不写回会话：记录还是原来的坏名字
+        session = sessions.load_session(self.only_session())
+        self.assertEqual(session.model_preset, "other.json")
+
+    def test_resume_errors_when_no_valid_preset_is_left(self) -> None:
+        self.run_cli(["问题", "/exit"])
+        (self.presets_dir / "deepseek.json").write_text("{", encoding="utf-8")
+        code, _out = self.run_cli(["/exit"], argv=["--continue"])
+        self.assertEqual(code, 1)
+        self.assertIn("没有可用的预设文件", self.last_stderr)
+
+
+class PresetBootstrapTests(ChatTestBase):
+    """presets/ 为空时先生成一份待填文件再退出。"""
+
+    WRITE_PRESETS = False
+
+    def test_empty_dir_generates_default_and_exits(self) -> None:
+        code, out = self.run_cli(["你好", "/exit"])
+        self.assertEqual(code, 1)
+        self.assertEqual(self.session_files(), [])
+        path = self.presets_dir / "default.json"
+        self.assertTrue(path.is_file())
+        self.assertIn("已生成", out)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(payload["api_key"], "")
+        self.assertEqual(payload["base_url"], "")
+        self.assertEqual(payload["thinking"], {"enabled": True, "effort": None})
+        self.assertTrue((self.presets_dir / ".gitignore").is_file())
+
+    def test_empty_dir_with_model_flag_still_generates_default(self) -> None:
+        code, out = self.run_cli([], argv=["-m", "mine.json"])
+        self.assertEqual(code, 1)
+        self.assertTrue((self.presets_dir / "default.json").is_file())
+        self.assertIn("没有找到 -m mine.json", out)
+
+    def test_empty_dir_on_resume_generates_the_recorded_name(self) -> None:
+        self.sessions_dir.mkdir(parents=True)
+        session = sessions.Session.create(
+            "PROMPT", model_preset="deepseek.json", thinking=False
+        )
+        session.append_message("user", "旧问题")
+
+        code, out = self.run_cli([], argv=["--continue"])
+        self.assertEqual(code, 1)
+        self.assertIn("deepseek.json", out)
+        self.assertTrue((self.presets_dir / "deepseek.json").is_file())
+        self.assertFalse((self.presets_dir / "default.json").exists())
+
+
 class EntryPointTests(unittest.TestCase):
     def test_help_exits_zero(self) -> None:
         with redirect_stdout(io.StringIO()) as buf, self.assertRaises(SystemExit) as ctx:
@@ -1145,18 +1358,20 @@ class EntryPointTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 0)
         self.assertIn("--continue", buf.getvalue())
         self.assertIn("--prompt-file", buf.getvalue())
+        self.assertIn("--model-preset", buf.getvalue())
 
     def test_help_text_lists_every_command(self) -> None:
         for cmd in [
             "/exit", "/tree", "/edit", "/new", "/clone", "/resume", "/session",
-            "/system", "/params", "/set", "/preset", "/reset", "/think",
-            "/export", "/help",
+            "/system", "/params", "/preset", "/think", "/export", "/help",
         ]:
             self.assertIn(cmd, HELP_TEXT)
 
     def test_help_text_no_longer_mentions_removed_commands(self) -> None:
         self.assertNotIn("/history", HELP_TEXT)
         self.assertNotIn("/cancel", HELP_TEXT)
+        self.assertNotIn("/set ", HELP_TEXT)
+        self.assertNotIn("/reset", HELP_TEXT)
 
 
 if __name__ == "__main__":

@@ -4,30 +4,31 @@
 
 同一套 CLI、TUI、会话文件与命令，可跑四种协议：
 
-| `CHAT_PROVIDER` | 协议 | 端点（相对 `CHAT_BASE_URL`） |
+| `provider`（preset 字段） | 协议 | 端点（相对 `base_url`） |
 |---|---|---|
-| `openai`（默认） | OpenAI chat-completions（含 llama.cpp 方言） | `/chat/completions` |
+| `openai`（缺省） | OpenAI chat-completions（含 llama.cpp 方言） | `/chat/completions` |
 | `anthropic` | Anthropic messages | `/messages` |
 | `gemini` | Gemini generateContent | `/models/{model}:streamGenerateContent?alt=sse` |
 | `gemini-interactions` | Gemini Interactions API（无状态） | `/interactions` |
 
-非目标：重试与回退、工具调用、多模态输入、会话内切换 provider、思考内容回传服务端、
-会话格式变更。
+非目标：重试与回退、工具调用、多模态输入、思考内容回传服务端。
+会话中途切 preset 可以顺便换协议（历史只是纯文本），但不做"同一轮内混协议"。
 
 ## 2. 选择方式
 
-- 只有环境变量 `CHAT_PROVIDER`，缺省 `openai`。**没有** `--provider` 启动参数
-  （和 `CHAT_BASE_URL` / `CHAT_API_KEY` / `CHAT_MODEL` 一致，都只走环境变量）。
-- 进程级生效，不随会话存档恢复。切换协议 = 换环境变量后重启，仍可用 `-s <id>` 接回
-  原会话：会话里只有纯文本与 `id/parentId` 树，与协议无关。
-- 非法值在启动时列出可用项并退出 1。
-- `assistant_extra` 记录 `provider`（与 `model` 并列），只用于 `/session` 展示与排查。
+- `provider` / `base_url` / `api_key` / `model` 全部来自 `presets/<name>.json`。
+  没有环境变量、没有硬编码密钥，也没有 `--provider` 启动参数。
+- 启动时用 `-m/--model-preset` 选文件（缺省取文件名升序第一个）；会话内 `/preset`
+  切换、TUI 下 `Ctrl+P` 轮换。切 preset 可以在会话中途生效——历史与协议无关。
+- 恢复已有会话时 `-m` 被忽略（打印提示），preset 以会话记录的文件名为准。
+- 非法 `provider` 在加载 preset 时就报错并列出可用项，而不是等到拼请求时 `KeyError`。
 
 ## 3. 服务端三要素
 
-- `BASE_URL` 是**带版本段**的 API 根（如 `.../v1`），原样使用，只去掉尾部多余的 `/`；
-  适配器只追加版本段之后的路径。四家默认共用 `http://127.0.0.1:8080/v1`。
-- 密钥只有 `CHAT_API_KEY`，四家共用，不做 provider 专属变量、不做回退。
+- `base_url` 是**带版本段**的 API 根（如 `.../v1`），原样使用，只去掉尾部多余的 `/`；
+  适配器只追加版本段之后的路径。
+- `api_key` 由 preset 提供，四家共用，不做 provider 专属字段、不做回退。空字符串是
+  **合法值**（本地 llama.cpp），此时鉴权头照发（值为空），与本项目改造前的行为一致。
 - 鉴权头各发原生的，没有风格开关：
 
 | provider | 头 |
@@ -38,20 +39,27 @@
 
 ## 4. 思考（不互相推导，用哪个改哪个）
 
-| 常量 | 归属 | 下发方式 |
-|---|---|---|
-| `THINKING_EFFORT` | OpenAI | 非 `None` 时 `reasoning_effort` |
-| `THINKING_BUDGET = 4096` | Anthropic | `thinking: {type:"enabled", budget_tokens: 4096}` |
-| `THINKING_LEVEL = "MEDIUM"` | Gemini / Interactions | `thinkingConfig.thinkingLevel` / `generation_config.thinking_level`（小写） |
+preset 里只写**当前协议自己的那个键**（写别的协议的会被警告并忽略）：
 
-- 思考开启（`/think on`）时按上表下发；关闭时不发对应字段。
+| preset 字段 | 归属 | 下发方式 |
+|---|---|---|
+| `thinking.effort` | OpenAI | 非 `null` 时 `reasoning_effort` |
+| `thinking.budget` | Anthropic | `thinking: {type:"enabled", budget_tokens: N}` |
+| `thinking.level` | Gemini / Interactions | `thinkingConfig.thinkingLevel` / `generation_config.thinking_level`（小写） |
+
+省略时的兜底值在 `config.DEFAULT_THINKING_*`（effort `None` / budget `4096` / level `MEDIUM`）。
+
+- `thinking.enabled` 只是该文件的**初值**：启动、`/preset`、Ctrl+P 切文件时用它重置
+  **会话级**运行时开关；`/think on|off` 改运行时值，并随会话存档（`setting` 记录）。
+- 思考关闭时不发对应字段。
 - Anthropic 思考开启时**不发** `temperature` / `top_p` / `top_k`（协议不兼容）。
 - Gemini 4 代只认 `thinkingLevel`，`thinkingBudget` 会 400，所以不提供预算写法；
   `OFF` 在 4 代上关不掉思考，`/think off` 的实际含义是"不显示"。
 
 ## 5. 采样参数
 
-适配器各有一张转换表，表外的键**静默丢弃**；`/params` 顶部会列出当前协议实际发送的键。
+适配器各有一张转换表，表外的键**静默丢弃**；`/params` 会列出当前协议实际发送的键，
+并在被丢弃的键后面标 `（丢弃）`。preset 加载时会提前警告（不阻断）。
 
 | 内部键 | openai | anthropic | gemini | interactions |
 |---|---|---|---|---|
@@ -63,8 +71,9 @@
 | `seed` | ✅ | ❌ | `seed`（int） | `seed`（int） |
 | `min_p` / `repeat_penalty` / `typical_p` / `dry_*` / `xtc_*` | ✅ | ❌ | ❌ | ❌ |
 
-`MAX_TOKENS` → `max_tokens` / `max_tokens` / `maxOutputTokens` / `max_output_tokens`。
-预设在 `/set` 里仍然可以随便改，只是发不出去的键不会生效。
+preset 的 `max_tokens` → `max_tokens` / `max_tokens` / `maxOutputTokens` / `max_output_tokens`。
+`sampling` 里省略的键逐个回落到 `config.DEFAULT_SAMPLING`；写了当前协议不发的键不会生效，
+加载时给一行警告。拼错的键（所有协议都不认识）直接报错，不静默丢弃。
 
 ## 6. 消息与系统提示词
 
@@ -105,17 +114,19 @@ chatcli/providers/
   openai.py     原有 build_payload + 解析，一比一搬迁
   anthropic.py
   gemini.py     Gemini 与 Interactions 两个适配器
-  __init__.py   注册表、按 config.PROVIDER 取、sampling_keys()
-api.py          门面：组装 Context、发请求、把响应交给适配器；取消信号仍在这里
+  __init__.py   注册表、按名字取、sampling_keys()
+chatcli/presets.py   presets/*.json 的加载/校验/运行时状态/落盘联动
+api.py          门面：从当前 preset 组装 Context、发请求、取消信号仍在这里
 ```
 
-适配器只读 `Context`，不 import `config` / `sampling`，所以离线测试喂一个对象就能跑。
+适配器只读 `Context`，不 import `config` / `presets`，所以离线测试喂一个对象就能跑。
 
 ## 9. 测试
 
 - `test/test_providers.py`：每家的 URL / 头 / 请求体、SSE 事件序列（思考、usage、
   finish、错误）、连续同角色合并、采样裁剪、注册表、门面分发与 HTTP 错误。
-- 现有 CLI / TUI 测试不改，全部照跑（它们替换的是 `api.stream_chat`）。
+- `test/test_presets.py`：preset schema、文件名规则、运行时状态/轮换、会话落盘联动。
+- CLI / TUI 测试替换的是 `api.stream_chat`，不触网。
 
 ## 10. 已知风险
 

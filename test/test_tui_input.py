@@ -8,13 +8,14 @@ Terminal 真实发出来的东西，比自己臆造的序列可靠。
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import main as entry  # noqa: E402
-from chatcli import console, tree, ui  # noqa: E402
+from chatcli import config, console, presets, tree, ui  # noqa: E402
 from chatcli.sessions import Session  # noqa: E402
 from chatcli.tui.adapter import Exit, Interrupt, Submit, TuiUI  # noqa: E402
 from chatcli.tui import adapter  # noqa: E402
@@ -27,9 +28,31 @@ from chatcli.tui.text import strip_ansi as strip_text  # noqa: E402
 
 def unsaved_session(entries: list[dict], prompt: str = "提示词") -> Session:
     """构造只存在于内存里的会话（测试用，避免往真实的 sessions/ 写文件）。"""
-    session = Session(Session.create(prompt).header, entries)
+    session = Session(
+        Session.create(prompt, model_preset="test.json", thinking=True).header, entries
+    )
     session.leaf = entries[-1]["id"] if entries else None
     return session
+
+
+# 有些用例会走 print_header / `/new`，它们要求运行时已经激活了 preset。
+# 这里给整个模块一份临时预设，避免碰真实的 presets/。
+_TMP: tempfile.TemporaryDirectory | None = None
+
+
+def setUpModule() -> None:
+    global _TMP
+    _TMP = tempfile.TemporaryDirectory()
+    config.PRESETS_DIR = Path(_TMP.name) / "presets"
+    presets.reset_state()
+    presets.write_default("test.json", api_key="k", base_url="https://gw.example/v1")
+    presets.activate("test.json")
+
+
+def tearDownModule() -> None:
+    presets.reset_state()
+    if _TMP is not None:
+        _TMP.cleanup()
 
 # 探针实测：Ctrl+End、左键按下/松开、滚轮上×2、右键、粘贴、Esc
 PROBE = (
@@ -773,7 +796,7 @@ class ScrollAndDockTests(unittest.TestCase):
         tui, term = self.make()
         tui.block("旧会话的内容")
         tui.app.render_frame()
-        state = ChatState(Session.create("提示词"))
+        state = ChatState(Session.create("提示词", model_preset="test.json", thinking=True))
         previous = ui_module.current()
         ui_module.set_current(tui)
         try:

@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -16,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from chatcli import api, config, providers, sampling  # noqa: E402
+from chatcli import api, config, presets, providers  # noqa: E402
 from chatcli.providers import base  # noqa: E402
 
 MESSAGES = [
@@ -353,18 +355,30 @@ class InteractionsTests(unittest.TestCase):
 
 
 class ApiFacadeTests(unittest.TestCase):
+    """门面从当前 preset 取配置（没有环境变量、没有硬编码）。"""
+
     def setUp(self) -> None:
-        self._provider = config.PROVIDER
-        self._base_url = config.BASE_URL
-        self._api_key = config.API_KEY
-        self.addCleanup(setattr, config, "PROVIDER", self._provider)
-        self.addCleanup(setattr, config, "BASE_URL", self._base_url)
-        self.addCleanup(setattr, config, "API_KEY", self._api_key)
-        config.BASE_URL = "https://gw.example/v1"
-        config.API_KEY = "KEY"
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self._presets_dir = config.PRESETS_DIR
+        self.addCleanup(setattr, config, "PRESETS_DIR", self._presets_dir)
+        self.addCleanup(presets.reset_state)
+        config.PRESETS_DIR = Path(self._tmp.name)
+        presets.reset_state()
+
+    def _activate(self, provider: str) -> None:
+        payload = {
+            "api_key": "KEY",
+            "base_url": "https://gw.example/v1",
+            "provider": provider,
+            "model": "test-model",
+        }
+        path = config.PRESETS_DIR / "test.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        presets.activate("test.json")
 
     def test_dispatch_uses_selected_provider(self) -> None:
-        config.PROVIDER = "anthropic"
+        self._activate("anthropic")
         response = FakeResponse([
             'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}',
         ])
@@ -379,7 +393,7 @@ class ApiFacadeTests(unittest.TestCase):
         self.assertNotIn("Authorization", headers)
 
     def test_http_error_bubbles_up(self) -> None:
-        config.PROVIDER = "openai"
+        self._activate("openai")
         with mock.patch(
             "chatcli.api.requests.post",
             return_value=FakeResponse([], status_code=400, text="bad key"),
@@ -390,11 +404,27 @@ class ApiFacadeTests(unittest.TestCase):
         self.assertIn("bad key", str(caught.exception))
 
     def test_unknown_provider_lists_choices(self) -> None:
-        config.PROVIDER = "nope"
-        with self.assertRaises(RuntimeError) as caught:
-            api.active_provider()
+        path = config.PRESETS_DIR / "bad.json"
+        path.write_text(
+            json.dumps({"api_key": "", "base_url": "", "provider": "nope"}),
+            encoding="utf-8",
+        )
+        with self.assertRaises(presets.PresetError) as caught:
+            presets.activate("bad.json")
         self.assertIn("openai", str(caught.exception))
         self.assertIn("gemini-interactions", str(caught.exception))
+
+    def test_context_comes_from_the_preset(self) -> None:
+        self._activate("openai")
+        presets.set_thinking(False)
+        ctx = api.build_context(MESSAGES)
+        self.assertEqual(ctx.model, "test-model")
+        self.assertEqual(ctx.base_url, "https://gw.example/v1")
+        self.assertEqual(ctx.api_key, "KEY")
+        self.assertEqual(ctx.max_tokens, config.DEFAULT_MAX_TOKENS)
+        self.assertFalse(ctx.thinking)
+        self.assertEqual(ctx.thinking_budget, config.DEFAULT_THINKING_BUDGET)
+        self.assertEqual(ctx.thinking_level, config.DEFAULT_THINKING_LEVEL)
 
 
 class RegistryTests(unittest.TestCase):
@@ -404,8 +434,8 @@ class RegistryTests(unittest.TestCase):
             ("openai", "anthropic", "gemini", "gemini-interactions"),
         )
 
-    def test_sampling_keys_match_set_command(self) -> None:
-        self.assertEqual(set(providers.sampling_keys("openai")), sampling.SAMPLER_KEYS)
+    def test_sampling_keys_match_preset_validation(self) -> None:
+        self.assertEqual(set(providers.sampling_keys("openai")), presets.ALL_SAMPLING_KEYS)
         self.assertEqual(
             providers.sampling_keys("anthropic"),
             frozenset({"temperature", "top_p", "top_k"}),

@@ -29,7 +29,7 @@ class EditSessionTests(unittest.TestCase):
         config.SESSIONS_DIR = self._saved_dir
 
     def path_session(self) -> Session:
-        return Session.create("TEST PROMPT")
+        return Session.create("TEST PROMPT", model_preset="test.json", thinking=True)
 
     def test_fork_copies_subtree_and_remaps_ids(self) -> None:
         session = self.path_session()
@@ -175,7 +175,7 @@ class EditModeUiTests(unittest.TestCase):
         config.SESSIONS_DIR = self._saved_dir
 
     def make_session(self) -> Session:
-        session = Session.create("TEST PROMPT")
+        session = Session.create("TEST PROMPT", model_preset="test.json", thinking=True)
         session.append_message("user", "第一问")
         session.append_message("assistant", "第一答", reasoning="旧思考")
         session.append_message("user", "第二问")
@@ -263,7 +263,7 @@ class EditModeUiTests(unittest.TestCase):
         self.assertEqual(type(events[0]).__name__, "CancelEdit")
 
     def test_show_branch_scrolls_focused_message_to_top(self) -> None:
-        session = Session.create("TEST PROMPT")
+        session = Session.create("TEST PROMPT", model_preset="test.json", thinking=True)
         for index in range(12):
             session.append_message("user", f"问题{index}")
             session.append_message("assistant", f"回答{index}")
@@ -282,7 +282,7 @@ class EditModeUiTests(unittest.TestCase):
         self.assertIn("点击移动至最下", "".join(self.term.screen_lines()))
 
     def test_show_branch_without_focus_goes_to_bottom(self) -> None:
-        session = Session.create("TEST PROMPT")
+        session = Session.create("TEST PROMPT", model_preset="test.json", thinking=True)
         for index in range(20):
             session.append_message("user", f"问题{index}")
         self.tui.show_branch(session)

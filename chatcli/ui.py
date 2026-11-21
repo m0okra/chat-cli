@@ -8,7 +8,7 @@
 
 ## 为什么用模块级"当前 UI"而不是层层传参
 
-`tree.py`、`sampling.py`、`sessions.py` 这些深调用点都要往外吐字。把 ui 塞进每个函数签名
+`tree.py`、`presets.py`、`sessions.py` 这些深调用点都要往外吐字。把 ui 塞进每个函数签名
 会污染整条调用链（`dispatch -> handle_tree -> _apply_selection -> ...`），而本仓库已经有
 `config` / `sampling` 这类模块级全局状态，风格一致。切后端只调一次 `set_current()`。
 

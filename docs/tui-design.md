@@ -121,12 +121,14 @@ Block 与 notice 不做合并。
 | **Esc** | ① 树开着→关树 ② 编辑模式→退出编辑并恢复进入前的分支/画面 ③ 生成中→中断本轮 ④ 否则→开树 |
 | **Ctrl+C** | ① 编辑模式→清空输入框（留在编辑模式） ② 生成中→中断 ③ 输入框有内容→清空 ④ 空→立即退出（+ resume hint） |
 | **Ctrl+D** | 编辑模式→前向删除（永不退出）；普通模式输入空→退出，有内容→前向删除 |
+| **Ctrl+P** | 按文件名升序轮换模型预设（浮层/编辑模式/生成中不生效）。只改运行时，下一条消息落盘时才写进会话；反馈只看状态行右侧的 flash，不往转录区打 notice |
 | **Enter** | 发送（树开着时=确认选择；编辑模式=提交编辑） |
 | **Ctrl+J / Alt+Enter** | 换行 |
 | **Ctrl+End** | 滚到底并恢复 follow |
 | PgUp / PgDn / Ctrl+Home | 滚动 |
 | 输入区 | ↑↓ 历史（多行时光标优先移动，首行再按才翻历史）、Ctrl+A/E/U/K/W、Ctrl+←/→ 按词移动、Tab 补全 |
 | 树面板 | ↑↓ / PgUp / PgDn / Home / End / Enter / Esc，`u` 切换 user-only |
+| 预设面板（`/preset`） | ↑↓ / PgUp / PgDn / Home / End / Enter / Esc；行 = 文件名 / 模型 / 思考初值 |
 
 `Esc` 用「优先级阶梯」而不是「看状态猜」，保证任何时刻按 Esc 的结果唯一。
 代价：**生成中不能开树**（要开先 Ctrl+C 掐掉）。
@@ -393,7 +395,7 @@ Kitty 协议协商 · OSC 52 兜底 · 跨会话输入历史持久化 · 顶部�
 `main.py`（双路径 + `--plain` + `apply_branch` + `EditSubmit`/`CancelEdit`）、`chatcli/api.py`（取消信号）、
 `chatcli/commands.py`（去 `pending`、删 `/history` `/cancel`、加 `/edit`）、`chatcli/tree.py`（预填语义 + `NO_BRANCH`）、
 `chatcli/transcript.py`（`branch_text()` 带 focus 行号）、`chatcli/turn.py`（拆 begin/finish）、
-`chatcli/sessions.py`（`fork_with_edit()`）、`chatcli/sampling.py`、`chatcli/ui.py`（编辑模式方法）。
+`chatcli/sessions.py`（`fork_with_edit()`）、`chatcli/presets.py`、`chatcli/ui.py`（编辑模式方法）。
 
 ### 不再使用而删掉的
 

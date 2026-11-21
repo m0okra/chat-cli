@@ -2,8 +2,8 @@
 """协议适配器注册表。
 
 每个适配器只做三件事：`build(ctx)` 产出完整请求、`events(resp, check_cancel)` 把流
-归一成 `(kind, value)`、`sampling_keys` 声明它能发哪些采样键。选择哪个只由
-`config.PROVIDER` 决定（进程级，启动后不变）。
+归一成 `(kind, value)`、`sampling_keys` 声明它能发哪些采样键。选择哪个由当前 preset
+的 `provider` 字段决定（见 chatcli/presets.py），会话内切换 preset 就可能换协议。
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ def get(name: str):
         return _ADAPTERS[name]
     except KeyError:
         raise RuntimeError(
-            f"未知的 CHAT_PROVIDER {name!r}，可用：{' / '.join(NAMES)}"
+            f"未知的 provider {name!r}，可用：{' / '.join(NAMES)}"
         ) from None
 
 
