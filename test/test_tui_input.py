@@ -995,6 +995,38 @@ class PanelTests(unittest.TestCase):
         legacy = Panel("标题", [("1", "一行")], "选择 > ").render(60, 10)[-1]
         self.assertIn("选择", legacy)
 
+    def test_panel_right_edge_hides_the_half_wide_char_without_shifting(self) -> None:
+        """回归：右边界切在双宽字中间时，后面的背景文本曾整体左移 1 列。
+
+        80 列、浮层宽 76、居中 left=2 → 右边界在列 78。背景 `"a" + "中"*39 + "X"`
+        里最后一个 `中` 占 77-78，`X` 在 79 列。严格切片会把 `中` 整字丢掉，
+        于是 `X` 跑到 78 列，行宽只剩 79。
+        """
+        from chatcli.tui.panel import Panel
+        from chatcli.tui.text import slice_columns, strip_ansi, visible_width
+
+        panel = Panel("标题", [("1", "一行"), ("2", "两行")], "提示", hint="h")
+        base = "a" + "中" * 39 + "X"
+        self.assertEqual(visible_width(base), 80)
+        composed = panel.composite([base] * 8, 80, 8)
+        row = composed[4]
+
+        self.assertEqual(visible_width(strip_ansi(row)), 80)
+        self.assertEqual(strip_ansi(slice_columns(row, 78, 1)), " ")   # 被遮住的半个字变空格
+        self.assertEqual(strip_ansi(slice_columns(row, 79, 1)), "X")   # 后面的文字仍在原列
+
+    def test_panel_right_edge_keeps_a_char_that_starts_on_the_boundary(self) -> None:
+        """边界正好落在一个字的新起点时，这个字要完整保留（别修过头）。"""
+        from chatcli.tui.panel import Panel
+        from chatcli.tui.text import slice_columns, strip_ansi, visible_width
+
+        panel = Panel("标题", [("1", "一行"), ("2", "两行")], "提示", hint="h")
+        base = "ab" + "中" * 39
+        composed = panel.composite([base] * 8, 80, 8)
+        row = composed[4]
+        self.assertEqual(visible_width(strip_ansi(row)), 80)
+        self.assertEqual(strip_ansi(slice_columns(row, 78, 2)), "中")
+
     def test_highlight_covers_whole_row_even_with_inline_colors(self) -> None:
         """树行里夹着 `\\x1b[0m` 会把反显一起复位，必须先剥色再反显。"""
         from chatcli.tui.panel import Panel

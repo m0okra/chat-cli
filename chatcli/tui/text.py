@@ -202,12 +202,18 @@ def cover_columns(text: str, start: int, patch: str) -> str:
     left = pad(slice_columns(text, 0, start), start)
     right = slice_columns(text, end, max(0, visible_width(text) - end))
     # 右边界上被切开的双宽字：它落在 end 之后的那半格也得留成空格，否则后面整段左移
-    lead = _straddle_gap(text, end)
+    lead = straddle_gap(text, end)
     return f"{left}{RESET}{patch}{RESET}{active_sgr(left)}{lead}{right}"
 
 
-def _straddle_gap(text: str, boundary: int) -> str:
-    """`boundary` 处被切开、只剩右半格的双宽字，需要补的空格。"""
+def straddle_gap(text: str, boundary: int) -> str:
+    """`boundary` 处被切开、又不想让它显示出来的双宽字，需要补的空格。
+
+    严格切片（`slice_columns`）会把跨边界的双宽字整个丢掉：丢掉的是**整字**，
+    但行宽只少了边界之后那半格，于是后面的文字全部左移。谁把一段文本从中间切开、
+    再用 `slice_columns` 拼回去，谁就要在这里补空隙（`cover_columns` 与
+    `panel.composite` 都是这个用法）。
+    """
     column = 0
     for kind, value in iter_tokens(text):
         if kind == "ansi":
