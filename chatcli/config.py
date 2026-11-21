@@ -41,7 +41,9 @@ DEFAULT_MODEL = "deepseek-flash"
 DEFAULT_MAX_TOKENS = 8192
 # 思考强度按协议各有一个常量，用哪个改哪个，互不推导：
 DEFAULT_THINKING_ENABLED = True
-DEFAULT_THINKING_EFFORT = None      # OpenAI reasoning_effort（"low" / "high" / "max"），None = 不干预
+DEFAULT_THINKING_EFFORT = "high"    # OpenAI reasoning_effort；DeepSeek 官方文档的默认强度就是 high
+# （官方：思考模式默认开启，effort 未指定时为 high，支持 low / high / max；
+#  minimal → low，medium / xhigh → high 是为兼容旧客户端做的映射）
 DEFAULT_THINKING_BUDGET = 4096      # Anthropic thinking.budget_tokens，思考开启时原样下发
 DEFAULT_THINKING_LEVEL = "MEDIUM"   # Gemini thinkingLevel / Interactions thinking_level（原样下发）
 # 采样参数的兜底值。字段名：llama.cpp server 认 repeat_penalty；写 repetition_penalty 会被

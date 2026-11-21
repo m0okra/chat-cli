@@ -16,7 +16,7 @@
   "provider": "openai",
   "model": "deepseek-flash",
   "max_tokens": 8192,
-  "thinking": {"enabled": true, "effort": null},
+  "thinking": {"enabled": true, "effort": "high", "off": "omit"},
   "sampling": {
     "temperature": 1.0, "top_p": 0.95, "top_k": 20,
     "min_p": 0.0, "presence_penalty": 1.5, "repeat_penalty": 1.0
@@ -31,7 +31,7 @@
 | `provider` | | `openai` | 必须是 `openai` / `anthropic` / `gemini` / `gemini-interactions` 之一 |
 | `model` | | `deepseek-flash` | 线上协议都要求这个字段，可以是空串（由服务端决定） |
 | `max_tokens` | | `8192` | 正整数 |
-| `thinking` | | `{"enabled": true, "effort": null}` | 见下 |
+| `thinking` | | `{"enabled": true, "effort": "high", "off": "omit"}` | 见下 |
 | `sampling` | | 见上的六项 | **逐键回落**：写一半合法 |
 
 "结构严格、值宽松"：未知字段 / 类型不符 / 数字写成字符串 → 加载即报错（防拼写错误），
@@ -45,9 +45,30 @@
 | `effort` | `openai` | `reasoning_effort`，`null` = 不干预 |
 | `budget` | `anthropic` | `thinking.budget_tokens`（正整数） |
 | `level` | `gemini` / `gemini-interactions` | `thinkingLevel` / `thinking_level` |
+| `off` | `openai` | 关思考时的方言，见下表 |
 
 只写当前协议自己那个键：写别的协议的键 → 警告并忽略；拼错的键 → 报错。
 兜底值在 `chatcli/config.py` 的 `DEFAULT_THINKING_*`。
+
+DeepSeek 官方（api-docs.deepseek.com）：思考模式**默认开启**，`reasoning_effort` 未指定时
+默认 **`high`**，支持 `low` / `high` / `max`（`minimal`→`low`、`medium`/`xhigh`→`high`
+是为兼容旧客户端）。所以 `effort` 的缺省值取 `high`；写 `null` 表示"不干预、交给服务端默认"。
+
+### `thinking.off`：关思考的方言（必须由文件声明）
+
+同一个网关上的上游对"关思考"的语法是互斥的，实测（2026-11，同一网关）：
+
+| 关思考时发出 | DeepSeek | MiniMax |
+|---|---|---|
+| 什么都不发（`omit`） | ❌ 仍思考（服务端默认 high） | ✅ 不思考 |
+| `reasoning_effort: "none"`（`effort_none`） | ✅ 不思考 | ❌ 反而思考 |
+| `thinking: {"type": "disabled"}` | ✅ 不思考 | ❌ 仍思考 |
+
+`chat_template_kwargs.enable_thinking` 对两家**都不起作用**（只对 llama.cpp 系有效），所以它
+不是开关，真正的开关是 `off`：
+
+- `"off": "omit"`（缺省）—— MiniMax / llama.cpp 系；
+- `"off": "effort_none"` —— DeepSeek 系（官方规定思考默认开启，且不认 `enable_thinking`）。
 
 ## 3. `sampling`
 
@@ -61,7 +82,7 @@
 `thinking.enabled` 是**文件建议的初值**，当前生效的开关是会话级状态：
 
 - 启动、`/preset`、`Ctrl+P` 切文件 → 用该文件的 `enabled` 重置运行时开关；
-- `/think on|off` → 只改运行时值；
+- `/think on|off` → 只改运行时值；关掉时的线形状由 `thinking.off` 决定（见下）；
 - resume → 以**会话记录**的值为准（preset 初值不再生效）。
 
 ## 5. 寻址

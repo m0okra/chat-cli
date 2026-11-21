@@ -54,6 +54,7 @@ class SchemaTests(PresetTestBase):
         self.assertEqual(preset.max_tokens, config.DEFAULT_MAX_TOKENS)
         self.assertTrue(preset.thinking["enabled"])
         self.assertEqual(preset.thinking["effort"], config.DEFAULT_THINKING_EFFORT)
+        self.assertEqual(preset.thinking["off"], "omit")
         self.assertEqual(preset.thinking["budget"], config.DEFAULT_THINKING_BUDGET)
         self.assertEqual(preset.thinking["level"], config.DEFAULT_THINKING_LEVEL)
         self.assertEqual(preset.sampling, config.DEFAULT_SAMPLING)
@@ -119,6 +120,15 @@ class SchemaTests(PresetTestBase):
         with self.assertRaises(presets.PresetError) as caught:
             presets.load("bad.json")
         self.assertIn("未知字段", str(caught.exception))
+
+    def test_thinking_off_style_is_validated(self) -> None:
+        self.write("bad.json", self.minimal(thinking={"off": "none"}))
+        with self.assertRaises(presets.PresetError) as caught:
+            presets.load("bad.json")
+        self.assertIn("thinking.off", str(caught.exception))
+
+        self.write("ok.json", self.minimal(thinking={"off": "effort_none"}))
+        self.assertEqual(presets.load("ok.json").thinking["off"], "effort_none")
 
     def test_thinking_enabled_must_be_boolean(self) -> None:
         self.write("bad.json", self.minimal(thinking={"enabled": "yes"}))
@@ -306,7 +316,9 @@ class TemplateTests(PresetTestBase):
         payload = presets.default_payload()
         self.assertEqual(payload["api_key"], "")
         self.assertEqual(payload["base_url"], "")
-        self.assertEqual(payload["thinking"], {"enabled": True, "effort": None})
+        self.assertEqual(
+            payload["thinking"], {"enabled": True, "effort": "high", "off": "omit"}
+        )
         self.assertEqual(payload["sampling"], config.DEFAULT_SAMPLING)
 
     def test_write_default_creates_gitignore_and_keeps_existing(self) -> None:

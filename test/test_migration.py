@@ -99,7 +99,9 @@ class MigrationTests(unittest.TestCase):
         preset = json.loads((self.presets / "deepseek.json").read_text(encoding="utf-8"))
         self.assertEqual(preset["api_key"], "secret-key")
         self.assertEqual(preset["base_url"], "https://gw.example/v1")
-        self.assertEqual(preset["thinking"], {"enabled": True, "effort": None})
+        self.assertEqual(
+            preset["thinking"], {"enabled": True, "effort": "high", "off": "omit"}
+        )
 
         backup = self.sessions / (self.path.name + ".v1.bak")
         self.assertTrue(backup.is_file())

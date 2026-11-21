@@ -3,6 +3,14 @@
 
 这是原有行为的一比一搬迁：`chat_template_kwargs.enable_thinking`、`reasoning_effort`
 和整套 llama.cpp 采样参数照发，不做任何裁剪。
+
+`reasoning_effort` 只在**思考开关开启**时下发：它对不少网关（如 MiniMax 系）是真正的
+触发器，若关掉思考还带着它，`/think off` 就形同虚设。
+
+关思考时的形状由 preset 的 `thinking.off` 决定，不能写死：
+- `omit`（缺省）—— 什么都不发。MiniMax / llama.cpp 系没有等级参数就不思考；
+- `effort_none` —— 发 `reasoning_effort:"none"`。DeepSeek 官方规定思考默认开启，
+  且不认 `chat_template_kwargs.enable_thinking`，只能用这个显式关。
 """
 
 from __future__ import annotations
@@ -34,8 +42,11 @@ class OpenAIAdapter:
             "chat_template_kwargs": {"enable_thinking": ctx.thinking},
         }
         body.update(pick_sampling(ctx.sampling, self.sampling_keys))
-        if ctx.thinking_effort:
-            body["reasoning_effort"] = ctx.thinking_effort
+        if ctx.thinking:
+            if ctx.thinking_effort:
+                body["reasoning_effort"] = ctx.thinking_effort
+        elif ctx.thinking_off == "effort_none":
+            body["reasoning_effort"] = "none"
         return Request(
             url=endpoint(ctx.base_url, "/chat/completions"),
             headers=headers(Authorization=f"Bearer {ctx.api_key}"),

@@ -47,6 +47,7 @@ def make_context(**overrides) -> base.Context:
         thinking_budget=4096,
         thinking_level="MEDIUM",
         thinking_effort=None,
+        thinking_off="omit",
     )
     values.update(overrides)
     return base.Context(**values)
@@ -94,6 +95,30 @@ class OpenAITests(unittest.TestCase):
         # llama.cpp 方言的键原样透传
         self.assertEqual(body["repeat_penalty"], 1.0)
         self.assertEqual(body["temperature"], 1.0)
+
+    def test_reasoning_effort_needs_thinking_on(self) -> None:
+        """它是一些网关（MiniMax 系）真正的思考触发器，关掉思考时不能再带。"""
+        adapter = providers.get("openai")
+        off = adapter.build(make_context(thinking=False, thinking_effort="high")).body
+        self.assertNotIn("reasoning_effort", off)
+        self.assertFalse(off["chat_template_kwargs"]["enable_thinking"])
+        on = adapter.build(make_context(thinking=True, thinking_effort="high")).body
+        self.assertEqual(on["reasoning_effort"], "high")
+
+    def test_thinking_off_style_selects_the_wire_shape(self) -> None:
+        """关思考的方言由 preset 决定：DeepSeek 要显式 none，MiniMax 只能什么都不发。"""
+        adapter = providers.get("openai")
+        omitted = adapter.build(make_context(thinking=False, thinking_off="omit")).body
+        self.assertNotIn("reasoning_effort", omitted)
+        explicit = adapter.build(
+            make_context(thinking=False, thinking_off="effort_none")
+        ).body
+        self.assertEqual(explicit["reasoning_effort"], "none")
+        # 开着时不受 off 影响
+        on = adapter.build(
+            make_context(thinking=True, thinking_effort="high", thinking_off="effort_none")
+        ).body
+        self.assertEqual(on["reasoning_effort"], "high")
 
     def test_events(self) -> None:
         lines = [

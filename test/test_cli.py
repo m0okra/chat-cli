@@ -1336,7 +1336,9 @@ class PresetBootstrapTests(ChatTestBase):
         payload = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(payload["api_key"], "")
         self.assertEqual(payload["base_url"], "")
-        self.assertEqual(payload["thinking"], {"enabled": True, "effort": None})
+        self.assertEqual(
+            payload["thinking"], {"enabled": True, "effort": "high", "off": "omit"}
+        )
         self.assertTrue((self.presets_dir / ".gitignore").is_file())
 
     def test_empty_dir_with_model_flag_still_generates_default(self) -> None:

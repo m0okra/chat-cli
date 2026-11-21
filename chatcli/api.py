@@ -66,6 +66,7 @@ def build_context(messages: list[dict]) -> Context:
         thinking_budget=preset.thinking["budget"],
         thinking_level=preset.thinking["level"],
         thinking_effort=preset.thinking["effort"],
+        thinking_off=preset.thinking["off"],
     )
 
 

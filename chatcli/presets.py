@@ -33,7 +33,14 @@ THINKING_FILE_KEYS: dict[str, tuple[str, ...]] = {
     "gemini": ("level",),
     "gemini-interactions": ("level",),
 }
-ALL_THINKING_KEYS = frozenset({"enabled"}.union(*THINKING_FILE_KEYS.values()))
+# 关思考时怎么发。上游方言不一致，必须由文件声明（实测见 docs/model-presets.md）：
+#   omit        —— 什么都不发（MiniMax 系 / llama.cpp：没有等级参数就不思考）
+#   effort_none —— 发 reasoning_effort:"none"（DeepSeek 官方：思考默认开启，必须显式关）
+THINKING_OFF_STYLES = frozenset({"omit", "effort_none"})
+DEFAULT_THINKING_OFF = "omit"
+ALL_THINKING_KEYS = frozenset(
+    {"enabled", "off"}.union(*THINKING_FILE_KEYS.values())
+)
 # 所有协议认识的采样键的并集：只有出现在这里的键才允许写进文件（防拼错）
 ALL_SAMPLING_KEYS = frozenset(
     LLAMA_CPP_SAMPLING_KEYS | ANTHROPIC_SAMPLING_KEYS | GOOGLE_SAMPLING_KEYS
@@ -50,6 +57,7 @@ _THINKING_DEFAULTS = {
     "effort": config.DEFAULT_THINKING_EFFORT,
     "budget": config.DEFAULT_THINKING_BUDGET,
     "level": config.DEFAULT_THINKING_LEVEL,
+    "off": DEFAULT_THINKING_OFF,
 }
 
 
@@ -196,7 +204,7 @@ def _parse_thinking(raw, provider: str, name: str) -> tuple[dict, list[str]]:
         raw = {}
     if not isinstance(raw, dict):
         raise PresetError(name, f"thinking 应为对象，实际是 {raw!r}")
-    allowed = {"enabled", *THINKING_FILE_KEYS[provider]}
+    allowed = {"enabled", "off", *THINKING_FILE_KEYS[provider]}
     warnings: list[str] = []
     for key in raw:
         if key in allowed:
@@ -223,6 +231,14 @@ def _parse_thinking(raw, provider: str, name: str) -> tuple[dict, list[str]]:
         values["level"] = _string(
             raw, "level", config.DEFAULT_THINKING_LEVEL, name, where="thinking"
         )
+    if "off" in raw:
+        off = raw["off"]
+        if off not in THINKING_OFF_STYLES:
+            raise PresetError(
+                name,
+                f"thinking.off 只能取 {' / '.join(sorted(THINKING_OFF_STYLES))}，实际是 {off!r}",
+            )
+        values["off"] = off
     return values, warnings
 
 
@@ -313,7 +329,8 @@ def default_payload(*, api_key: str = "", base_url: str = "") -> dict:
     """新文件的模板：完整展开当前兜底配置，只留 api_key / base_url 待填。
 
     思考强度只写 openai 需要的 `effort`——把 effort/budget/level 三个都写上只会
-    让人分不清哪个对当前协议有效。
+    让人分不清哪个对当前协议有效。`off` 也写出来：它决定 `/think off` 到底发不发
+    `reasoning_effort:"none"`，换上游时经常要改。
     """
     return {
         "api_key": api_key,
@@ -324,6 +341,7 @@ def default_payload(*, api_key: str = "", base_url: str = "") -> dict:
         "thinking": {
             "enabled": config.DEFAULT_THINKING_ENABLED,
             "effort": config.DEFAULT_THINKING_EFFORT,
+            "off": DEFAULT_THINKING_OFF,
         },
         "sampling": dict(config.DEFAULT_SAMPLING),
     }
