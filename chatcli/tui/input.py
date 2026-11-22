@@ -14,6 +14,20 @@ Windows 上 `stdin` 不能被 `select()`，`msvcrt.kbhit()` 又只在按键时�
 不完整的留在缓冲里等下一块。裸 ESC 有 10ms 超时（SSH 下可以用环境变量调大），
 否则单独按 Esc 永远等不到后续字节。
 
+**连着的两个 ESC 必须拆开算**（`\\x1b\\x1b[<35;61;31M` = 用户按 Esc + 鼠标移动）。
+按「ESC + 单字符 = Alt+key」把它们并成一个事件，第二个 ESC 被吃掉后剩下的
+`[<35;61;31M` 就变成“正文”被插进输入区——实测过：按住 Esc 拖鼠标，输入区里会多出这串字。
+所以只把前一个 ESC 当按键吐出去，后一个重新参与切分。
+
+**控制字节同理，必须各自成一个事件**。`classify()` 只认得单字节控制码，把
+`\\x7f\\x7f`（长按退格）或 `\\r\\r`（连按回车）打包成一个 `Key`，它就会返回 `text`
+而把控制码插进正文；更坑的是这些字符 `char_width=0`，屏幕上完全看不见。所以
+“连续可打印字符聚成一个事件”只对**可打印**字符生效。
+
+**UTF-8 也要跨块解码**：一次 `read` 的上限是 4096 字节，一块切在多字节字符中间时
+逐块 `bytes.decode("utf-8", "replace")` 会把它变成两个 `�`（大段粘贴最容易碰到），
+所以这里挂一个增量解码器。
+
 ## 坐标约定
 
 SGR 鼠标给的坐标是 **1-based**（探针实测），这里统一减 1 变成 0-based，与渲染层一致。
@@ -21,6 +35,7 @@ SGR 鼠标给的坐标是 **1-based**（探针实测），这里统一减 1 变�
 
 from __future__ import annotations
 
+import codecs
 import os
 import threading
 import time
@@ -106,6 +121,15 @@ PASTE_START = "\x1b[200~"
 PASTE_END = "\x1b[201~"
 
 
+def _is_control(char: str) -> bool:
+    """ASCII 控制字符（含 DEL）。空串返回 False。
+
+    这类字节**必须单独成一个事件**：`classify()` 只认得单字节的控制码，
+    `"\\x7f\\x7f"` 打包成一个 `Key` 就会被判成 `text` 整段插进输入区。
+    """
+    return bool(char) and (char < " " or char == "\x7f")
+
+
 def classify(data: str) -> str:
     """把一个完整序列翻译成按键名；普通文字返回 "text"。"""
     if data == "\x1b":
@@ -115,6 +139,9 @@ def classify(data: str) -> str:
     if data in _CSI:
         return _CSI[data]
     if data.startswith("\x1b"):
+        return "unknown"
+    if _is_control(data[:1]):
+        # 没登记过的控制码（Ctrl+V 的 0x16 之类）：宁可不做事，也绝不能当正文插进输入区
         return "unknown"
     return "text"
 
@@ -165,9 +192,16 @@ def split_sequences(buffer: str) -> tuple[list[Event], str]:
 
         char = buffer[index]
         if char != "\x1b":
+            if _is_control(char):
+                # 控制字节（\r / \x7f / \x03 …）自己成一个事件：与相邻的字符合并的话，
+                # classify() 就认不出来，最终会被当 text 插进正文（而且它 char_width=0，
+                # 屏幕上完全看不见）。`\x7f\x7f` 长按退格、`\r\r` 连按回车都是这条。
+                events.append(Key(char))
+                index += 1
+                continue
             # 连续的可打印字符（含中文）作为一个事件，避免逐字入队
-            end = index
-            while end < length and buffer[end] != "\x1b":
+            end = index + 1
+            while end < length and buffer[end] != "\x1b" and not _is_control(buffer[end]):
                 end += 1
             events.append(Key(buffer[index:end]))
             index = end
@@ -197,7 +231,7 @@ def split_sequences(buffer: str) -> tuple[list[Event], str]:
             events.append(Key(buffer[index : index + 3]))
             index += 3
             continue
-        if kind in "]_^X":
+        if kind in "_^]X":
             # OSC / APC / PM / SOS：以 BEL 或 ST 结束
             end = index + 2
             while end < length:
@@ -211,6 +245,15 @@ def split_sequences(buffer: str) -> tuple[list[Event], str]:
             else:
                 return events, buffer[index:]
             index = end
+            continue
+        if kind == "\x1b":
+            # 连着的两个 ESC：前一个是用户按的 Esc（或上一批留下的裸 ESC），后一个可能是
+            # 下一个序列的开头。**不能**当「ESC + 单字符 = Alt+key」把两个一起吞掉：
+            # `\x1b\x1b[<35;61;31M`（按 Esc 的同时动鼠标）会被切成 esc + 正文
+            # `[<35;61;31M`，然后在输入区里凭空打出这串字。所以只吐第一个 ESC，
+            # 让第二个自己重新参与切分（它要么开一个新序列，要么变成 buf 里的裸 ESC）。
+            events.append(Key("\x1b"))
+            index += 1
             continue
         # ESC + 单字符 = Alt+key
         events.append(Key(buffer[index : index + 2]))
@@ -233,12 +276,16 @@ class InputReader:
         self._stop = threading.Event()
         self._esc_timer: threading.Timer | None = None
         self.read_errors = 0
+        # 跨 read 块的 UTF-8 增量解码：一个 3 字节汉字被 4096 的边界切开时，逐块 decode
+        # 会把它变成两个 �（大段粘贴最容易踩到）
+        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
 
     # -- 生命周期 ------------------------------------------------------
     def start(self) -> None:
         if self._thread is not None:
             return
         self._stop.clear()
+        self._decoder.reset()
         self._thread = threading.Thread(target=self._run, name="tui-input", daemon=True)
         self._thread.start()
 
@@ -261,6 +308,10 @@ class InputReader:
                 return items
 
     # -- 内部 ----------------------------------------------------------
+    def _decode(self, chunk: bytes) -> str:
+        """跨块解码：返回本块能凑成的完整字符（可能为空，表示还差尾巴）。"""
+        return self._decoder.decode(chunk)
+
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
@@ -272,7 +323,10 @@ class InputReader:
             if not chunk:
                 time.sleep(0.02)
                 continue
-            text = chunk.decode("utf-8", "replace")
+            text = self._decode(chunk)
+            if not text:
+                # 这一块只是某个多字节字符的前半截：先存进解码器，等下一块
+                continue
             with self._lock:
                 self._buffer += text
                 events, remainder = split_sequences(self._buffer)

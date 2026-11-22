@@ -114,6 +114,50 @@ class SplitTests(unittest.TestCase):
         events, _ = split_sequences("你好abc")
         self.assertEqual(events, [Key("你好abc")])
 
+    def test_esc_then_mouse_motion_keeps_both(self) -> None:
+        """回归：按 Esc 的同时动鼠标，不能把 `[<35;61;31M` 当正文插进输入区。"""
+        events, remainder = split_sequences("\x1b\x1b[<35;61;31M")
+        self.assertEqual(remainder, "")
+        self.assertEqual(events, [Key("\x1b"), Mouse("move", 3, 60, 30)])
+
+    def test_esc_then_arrow_key_keeps_both(self) -> None:
+        events, remainder = split_sequences("\x1b\x1b[A")
+        self.assertEqual(remainder, "")
+        self.assertEqual(events, [Key("\x1b"), Key("\x1b[A")])
+
+    def test_two_escs_flush_only_the_first(self) -> None:
+        """第二个 ESC 可能是一个序列的开头，所以先留在缓冲里等超时。"""
+        events, remainder = split_sequences("\x1b\x1b")
+        self.assertEqual(events, [Key("\x1b")])
+        self.assertEqual(remainder, "\x1b")
+
+    def test_batched_control_keys_stay_separate(self) -> None:
+        """回归：两个控制键挤在同一次 read 里时，不能被并成一段 text。
+
+        并起来后 `classify()` 认不出控制码，会把它当正文插进输入区——而且这些字符
+        `char_width=0`，屏幕上看不见，能一路进会话与发给模型的上下文。
+        """
+        for raw in ("\x03\x03", "\r\r", "\x7f\x7f", "\x01\x05"):
+            with self.subTest(raw=raw):
+                events, remainder = split_sequences(raw)
+                self.assertEqual(remainder, "")
+                self.assertEqual(events, [Key(char) for char in raw])
+
+    def test_control_byte_splits_text_run(self) -> None:
+        events, _ = split_sequences("ab\x03")
+        self.assertEqual(events, [Key("ab"), Key("\x03")])
+
+    def test_newline_inside_a_bulk_chunk_is_a_key(self) -> None:
+        """`\\n` 不再算正文：未括起来的多行输入也应该逐键处理。"""
+        events, _ = split_sequences("a\nb")
+        self.assertEqual(events, [Key("a"), Key("\n"), Key("b")])
+
+    def test_unmapped_control_byte_is_not_text(self) -> None:
+        """没登记的控制码（Ctrl+V 的 0x16 之类）宁可不做事，也不能当正文。"""
+        for raw in ("\x16", "\x00", "\x14"):
+            with self.subTest(raw=raw):
+                self.assertEqual(classify(raw), "unknown")
+
     def test_classify_common_keys(self) -> None:
         self.assertEqual(classify("\r"), "enter")
         self.assertEqual(classify("\x03"), "ctrl+c")
@@ -122,6 +166,32 @@ class SplitTests(unittest.TestCase):
         self.assertEqual(classify("\x1b"), "esc")
         self.assertEqual(classify("a"), "text")
         self.assertEqual(classify("中"), "text")
+
+
+class ReaderStreamTests(unittest.TestCase):
+    """读线程整条链路：4096 的读边界切在汉字中间时不能变成 `�`。"""
+
+    def test_utf8_char_split_across_reads_is_reassembled(self) -> None:
+        import os
+
+        from chatcli.tui.input import InputReader
+
+        read_fd, write_fd = os.pipe()
+        reader = InputReader(fd=read_fd)
+        data = "中".encode("utf-8")
+        os.write(write_fd, data[:2])
+        reader.start()
+        time.sleep(0.1)          # 让读线程先把前 2 字节当成一整块收走
+        os.write(write_fd, data[2:])
+        deadline = time.monotonic() + 2.0
+        events: list = []
+        while not events and time.monotonic() < deadline:
+            events = reader.poll()
+            time.sleep(0.01)
+        os.close(write_fd)
+        reader.stop()
+        os.close(read_fd)
+        self.assertEqual(events, [Key("中")])
 
 
 class EditorHeightTests(unittest.TestCase):
@@ -340,6 +410,35 @@ class AdapterTests(unittest.TestCase):
         tui, _term, _events = self.make()
         tui._handle_event(Paste("\n".join(f"x{i}" for i in range(15))))
         self.assertIn("[paste #1", tui.editor.text)
+
+    def test_esc_with_mouse_motion_does_not_type_into_input(self) -> None:
+        """回归：读线程分两块到货（裸 ESC + 鼠标移动）时，输入区不能多出字符。"""
+        tui, _term, events = self.make()
+        for event in tui.reader.feed("\x1b") + tui.reader.feed("\x1b[<35;61;31M"):
+            tui._handle_event(event)
+        self.assertEqual(tui.editor.text, "")
+        self.assertEqual([type(item).__name__ for item in events], ["ToggleTree"])
+
+    def test_batched_backspace_deletes_twice(self) -> None:
+        """回归：长按/连按的退格挤在一批时，要真的删两个字。"""
+        tui, _term, events = self.make()
+        for event in tui.reader.feed("abcd\x7f\x7f"):
+            tui._handle_event(event)
+        self.assertEqual(tui.editor.text, "ab")
+        self.assertEqual(events, [])
+
+    def test_batched_enter_still_submits(self) -> None:
+        tui, _term, events = self.make()
+        for event in tui.reader.feed("你好\r\r"):
+            tui._handle_event(event)
+        self.assertEqual(events, [Submit("你好")])
+        self.assertEqual(tui.editor.text, "")
+
+    def test_unmapped_ctrl_key_inserts_nothing(self) -> None:
+        tui, _term, events = self.make()
+        tui._handle_event(Key("\x16"))   # Ctrl+V：没登记，也不该变成正文
+        self.assertEqual(tui.editor.text, "")
+        self.assertEqual(events, [])
 
     def test_message_append_renders_on_screen(self) -> None:
         tui, term, _events = self.make()
