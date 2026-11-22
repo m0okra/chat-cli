@@ -119,6 +119,13 @@ class UI(Protocol):
     def show_branch(self, session: "Session", focus_id: str | None = None) -> None:
         """清空并重放当前分支；`focus_id` 的消息会尽量滚到转录区顶部。"""
 
+    def replay_branch(self, session: "Session", focus_id: str | None = None) -> None:
+        """把当前分支**追加**进转录区（不清空）：启动恢复、`/resume`、`/tree` 切分支。
+
+        不叫 `show_branch` 是因为后者在 TUI 下会先清屏（`/edit` 预览需要）；两者都走
+        同一套重放装配，所以 TUI 里历史消息和刚聊出来的消息一样能选段、能双击复制。
+        """
+
     def begin_edit(self, text: str) -> None:
         """进入编辑模式：预填文本、亮蓝边框、状态行常驻「编辑模式」。"""
 
@@ -280,6 +287,12 @@ class PlainUI:
         pass
 
     def show_branch(self, session: "Session", focus_id: str | None = None) -> None:
+        from .transcript import print_transcript
+
+        print_transcript(session)
+
+    def replay_branch(self, session: "Session", focus_id: str | None = None) -> None:
+        # plain 没有自持视口：清不清空都一样，直接把历史打出来
         from .transcript import print_transcript
 
         print_transcript(session)

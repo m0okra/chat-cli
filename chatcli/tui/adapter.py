@@ -23,17 +23,20 @@ from dataclasses import dataclass
 from typing import Callable
 
 from .. import console
-from ..transcript import branch_text
+from ..transcript import branch_items
 from .app import App, StatusInfo
 from .editor import Completion, Editor
 from .input import InputReader, Key, Mouse, Paste, classify
 from .panel import Panel
 from .terminal import ProcessTerminal, Terminal
-from .text import wrap
-from .transcript import BlockEntry, MessageEntry, NoticeEntry, Transcript
+from .transcript import BlockEntry, MessageEntry, NoticeEntry, Transcript, replay_entries
 from . import clipboard
 
 import os
+
+# 双击判定：两次左键按下落在**同一行**、间隔不超过这个跨度，就算双击。
+# 取 Windows 默认的双击间隔；不做选词，所以列位置不参与判定（复制的是整段）。
+DOUBLE_CLICK_SECONDS = 0.5
 
 
 # ---------------------------------------------------------------- 高层事件
@@ -140,6 +143,7 @@ class TuiUI:
         self._gesture: str | None = None   # scrollbar | selection | None
         self._scroll_remainder = 0.0
         self._last_autoscroll = 0.0
+        self._last_press: tuple[float, int] | None = None   # (时刻, 转录区绝对行)，双击用
         self.edit_mode = False
         self._saved_view: _ViewSnapshot | None = None
 
@@ -316,22 +320,28 @@ class TuiUI:
 
         if event.kind == "press" and event.button == 0:
             if on_scrollbar:
+                self._last_press = None   # 落在非正文行：双击计时作废
                 app.scrollbar_press(event.y)
                 self._gesture = "scrollbar"
             elif app.jump_label_hit(event.y, event.x):
                 # 点 “↓ 点击移动至最下 · Ctrl+End” = 回到底部并恢复跟随
+                self._last_press = None
                 app.scroll_to_bottom()
                 self._gesture = None
             elif event.y < transcript_h:
+                if self._double_click(event.y):
+                    return
                 app.begin_selection(event.y, event.x)
                 self._gesture = "selection"
             elif event.y < app.screen.height - 1:
                 # 输入区紧贴转录区（屏幕最后一行是状态行，不可选）
+                self._last_press = None
                 app.begin_selection(event.y - transcript_h, event.x, area="dock")
                 self._gesture = "selection"
             return
 
         if event.kind == "drag":
+            self._last_press = None   # 拖过就不是双击了
             # 按手势决定，而不是看当前指针在哪列：拖滚动条时指针会离开滚动条列，
             # 那时候绝不能把它当成“拖选”，否则拖滑块会意外选中文字。
             if self._gesture == "scrollbar":
@@ -358,6 +368,42 @@ class TuiUI:
             app.update_scrollbar_hover(event.x, event.y)
             self._gesture = None
             return
+
+    # -- 双击复制 ------------------------------------------------------
+    def _double_click(self, row: int) -> bool:
+        """转录区里的左键按下：同一行、间隔 ≤ `DOUBLE_CLICK_SECONDS` → 复制那一段。
+
+        返回 True 表示这一下被双击吃掉了（不再开选区）。计时器在复制后清零，所以三连击
+        按“新的一对的第一下”算，不会连着复制两次。
+        """
+        now = time.monotonic()
+        line = self.app.top + row
+        last = self._last_press
+        self._last_press = (now, line)
+        if last is None or last[1] != line or now - last[0] > DOUBLE_CLICK_SECONDS:
+            return False
+        self._last_press = None
+        self._gesture = None
+        self.app.clear_selection()   # 第一下按下留下的空选区
+        self._copy_row(row)
+        return True
+
+    def _copy_row(self, row: int) -> None:
+        """复制 row 所在的那一段**原文**；不是消息正文（空行/统计行/提示）就静默不回应。"""
+        target = self.app.copy_at_row(row)
+        if target is None:
+            return
+        _part, text = target
+        if not text:
+            # 重放里正文为空的 assistant 显示的是占位文案，那不是原文
+            self.flash("该消息没有正文")
+            return
+        try:
+            ok = clipboard.write_text(text)
+        except Exception:   # 剪贴板里的意外不该把界面搞崩
+            ok = False
+        count = len(text)
+        self.flash(f"已复制 {count} 字" if ok else f"已复制 {count} 字（写剪贴板失败）")
 
     # -- UI 协议 -------------------------------------------------------
     def message(self, role: str, text: str = ""):
@@ -454,24 +500,35 @@ class TuiUI:
         self._saved_view = None
 
     def show_branch(self, session, focus_id: str | None = None) -> None:
-        """清空并重放分支；focus_id 的消息尽量出现在转录区顶部。"""
-        built = branch_text(session, focus_id=focus_id)
+        """清空后重放分支（`/edit` 预览与提交用）。"""
         with self.lock:
             self.transcript.clear()
-            if built is not None:
-                self.transcript.add(BlockEntry(built[0]))
         self.app.clear_selection()
-        if built is None:
+        self._last_press = None
+        self.replay_branch(session, focus_id)
+
+    def replay_branch(self, session, focus_id: str | None = None) -> None:
+        """把当前分支**追加**进转录区：启动恢复、`/resume`、`/tree` 切分支。
+
+        重放走 `branch_items()` + `replay_entries()`：历史消息与刚聊出来的消息一样是
+        `MessageEntry`，所以照样能选段、能双击复制。focus 定位不再「数文本行」，而是问
+        转录区「那一段的第一行在第几行」——思考折行、前插空行都算在它自己头上。
+        """
+        items = branch_items(session)
+        view = replay_entries(items or [])
+        width = max(1, self.app._body_width())
+        with self.lock:
+            for entry in view.entries:
+                self.transcript.add(entry)
+        anchor = view.anchors.get(focus_id) if focus_id else None
+        if items is None:
             self.notice("[历史] 当前分支还没有消息", console.CYAN)
-        elif focus_id is None or built[1] is None:
+        elif anchor is None:
             self.app.scroll_to_bottom()
         else:
-            text, focus_line = built
-            width = max(1, self.app._body_width())
-            offset = sum(
-                len(wrap(line, width)) for line in text.split("\n")[:focus_line]
-            )
-            self.app.scroll_to_line(offset)
+            entry, part = anchor
+            line = self.transcript.line_of_part(entry, part, width)
+            self.app.scroll_to_line(line or 0)
         self.app.request_render()
 
     def begin_edit(self, text: str) -> None:
@@ -506,6 +563,7 @@ class TuiUI:
         with self.lock:
             self.transcript.clear()
         self.app.clear_selection()
+        self._last_press = None
         self.app.scroll_to_bottom()
         self.app.request_render()
         return True

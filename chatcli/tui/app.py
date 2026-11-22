@@ -261,6 +261,16 @@ class App:
         if self.sel_drag_edge != 0:
             self.scroll_by(self.sel_drag_edge * lines)
 
+    # -- 双击复制 ------------------------------------------------------
+    def copy_at_row(self, row: int) -> tuple[str, str] | None:
+        """屏幕行（转录区相对）→ 所在段的 (段名, 原文)；不是消息正文行则 None。
+
+        只认转录区：输入区、状态行、滚动条那一列都不在调用方的判定范围内。
+        """
+        if row < 0 or row >= self._transcript_height():
+            return None
+        return self.transcript.copy_at(self.top + row, self._body_width())
+
     # -- 滚动条 --------------------------------------------------------
     def scrollbar_geometry(self) -> tuple[int, int, int, int, int] | None:
         """返回 (column, track_top, track_height, thumb_top, thumb_height)，无滚动条则 None。"""

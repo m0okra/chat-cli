@@ -31,11 +31,6 @@ HELP_TEXT = """\
 /preset [文件名] 切换模型预设；不带参数时在浮窗里选（TUI；行模式必须给文件名）
 /think on|off    开关思考模式（会话级，随会话存档）
 /help            显示本帮助
-
-preset 文件决定 base_url / api_key / 协议 / 模型 / max_tokens / 思考强度 / 采样。
-选中 user 节点会把原文放进输入区；**发送时**才从它的父节点分叉。
-TUI 下 Ctrl+P 按文件名轮换 preset，但只在下一轮真正生成时才写进会话；
-现场调参的命令已移除，改参数请直接编辑 presets/*.json。
 """
 
 # 输入区 `/` 补全用的命令表（与 HELP_TEXT 保持一致，只多不少）

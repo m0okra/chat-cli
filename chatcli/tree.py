@@ -206,9 +206,7 @@ def _show_branch(session: Session, notice: str | None = None) -> None:
     避免往旧转录区里塞一行马上又消失的字。
     """
     if ui.current().clear_transcript():
-        from .transcript import print_transcript
-
-        print_transcript(session)
+        ui.current().replay_branch(session)
     elif notice:
         ui.current().notice(notice, console.CYAN)
 

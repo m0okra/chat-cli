@@ -8,9 +8,9 @@
 - `screen`     屏幕缓冲与行差分（同步输出、绝对定位）
 - `input`      读线程 + 转义序列切分 + 按键分类
 - `editor`     多行输入区（T2 档）
-- `transcript` 消息条目（Message / Block / Notice）+ 按宽度重排 + 增量重建
+- `transcript` 消息条目（Message / Block / Notice）+ 按宽度重排 + 增量重建 + 按行定段 + 重放条目化
 - `panel`      浮层列表（`/tree`、`/resume` 共用）
 - `clipboard`  Windows 剪贴板（ctypes）
-- `app`        四段布局 + 帧渲染 + 滚动/滚动条/选区
-- `adapter`    `TuiUI`：把上面这些接到 `chatcli.ui.UI` 协议上，并持有帧循环
+- `app`        四段布局 + 帧渲染 + 滚动/滚动条/选区 + 双击命中（`copy_at_row`）
+- `adapter`    `TuiUI`：把上面这些接到 `chatcli.ui.UI` 协议上，并持有帧循环与双击复制
 """

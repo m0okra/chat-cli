@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -632,6 +634,394 @@ class SelectionTests(unittest.TestCase):
         self.assertIsNone(tui.app.sel_anchor)
         tui._handle_event(Mouse("release", 0, width - 5, thumb_top - 2))
         self.assertIsNone(tui.app.selection_text())
+
+
+class DoubleClickCopyTests(unittest.TestCase):
+    """双击只复制被点中那一段的**原文**：不带前缀、不 merge、不裁尾。"""
+
+    def make(self, width: int = 40, height: int = 16):
+        term = FakeTerminal(width, height)
+        term.start()
+        tui = TuiUI(terminal=term)
+        tui._handler = lambda _event: None
+        tui.message("user", "  用户原文\n\n第二段  ")
+        handle = tui.message("assistant")
+        handle.append("思考原文\n\n第二段思考", reasoning=True)
+        handle.append("回答原文\n\n第二段回答")
+        handle.end()
+        tui.app.render_frame()
+        return tui, term
+
+    # -- 工具 ----------------------------------------------------------
+    def line_of(self, tui, needle: str) -> int:
+        """含 needle 的那一行的绝对行号。"""
+        for index, line in enumerate(tui.transcript.all_lines(tui.app._body_width())):
+            if needle in strip_text(line):
+                return index
+        raise AssertionError(f"转录区里没有 {needle!r}")
+
+    def screen_row(self, tui, needle: str) -> int:
+        row = self.line_of(tui, needle) - tui.app.top
+        self.assertGreaterEqual(row, 0)
+        return row
+
+    def double_click(self, tui, row: int, x: int = 1) -> None:
+        """两下在同一行、同一格（间隔为 0，必然在阈值内）。"""
+        for _ in range(2):
+            tui._handle_event(Mouse("press", 0, x, row))
+            tui._handle_event(Mouse("release", 0, x, row))
+
+    # -- 三段各取各的 --------------------------------------------------
+    def test_double_click_reasoning_copies_only_reasoning(self) -> None:
+        tui, _term = self.make()
+        row = self.screen_row(tui, "[思考]")
+        with mock.patch.object(adapter, "clipboard") as fake:
+            fake.write_text.return_value = True
+            self.double_click(tui, row)
+        fake.write_text.assert_called_once_with("思考原文\n\n第二段思考")
+        self.assertIn("已复制", tui.app._flash or "")
+
+    def test_double_click_answer_copies_only_answer(self) -> None:
+        tui, _term = self.make()
+        row = self.screen_row(tui, "[回答]")
+        with mock.patch.object(adapter, "clipboard") as fake:
+            fake.write_text.return_value = True
+            self.double_click(tui, row)
+        fake.write_text.assert_called_once_with("回答原文\n\n第二段回答")
+
+    def test_double_click_second_line_of_answer_still_copies_answer(self) -> None:
+        tui, _term = self.make()
+        row = self.screen_row(tui, "第二段回答")
+        with mock.patch.object(adapter, "clipboard") as fake:
+            fake.write_text.return_value = True
+            self.double_click(tui, row)
+        fake.write_text.assert_called_once_with("回答原文\n\n第二段回答")
+
+    def test_double_click_user_copies_raw_content(self) -> None:
+        """前导空格与连续空行都是原文：复制不改一个字（屏上早就 merge 过了）。"""
+        tui, _term = self.make()
+        row = self.screen_row(tui, "用户原文")
+        with mock.patch.object(adapter, "clipboard") as fake:
+            fake.write_text.return_value = True
+            self.double_click(tui, row)
+        fake.write_text.assert_called_once_with("  用户原文\n\n第二段  ")
+
+    def test_copied_text_has_no_marker(self) -> None:
+        tui, _term = self.make()
+        for needle in ("[思考]", "[回答]", "用户原文"):
+            with mock.patch.object(adapter, "clipboard") as fake:
+                fake.write_text.return_value = True
+                self.double_click(tui, self.screen_row(tui, needle))
+            copied = fake.write_text.call_args[0][0]
+            self.assertNotIn("[思考]", copied)
+            self.assertNotIn("[回答]", copied)
+            self.assertNotIn("你 > ", copied)
+
+    # -- 不该复制的 --------------------------------------------------
+    def test_second_click_on_another_line_is_not_a_double_click(self) -> None:
+        tui, _term = self.make()
+        with mock.patch.object(adapter, "clipboard") as fake:
+            tui._handle_event(Mouse("press", 0, 1, self.screen_row(tui, "[思考]")))
+            tui._handle_event(Mouse("release", 0, 1, self.screen_row(tui, "[思考]")))
+            tui._handle_event(Mouse("press", 0, 1, self.screen_row(tui, "[回答]")))
+        fake.write_text.assert_not_called()
+        self.assertIsNone(tui.app._flash)
+
+    def test_second_click_after_timeout_is_not_a_double_click(self) -> None:
+        tui, _term = self.make()
+        row = self.screen_row(tui, "[回答]")
+        # 手动把上一次按下挪到阈值之外（不依赖 mock 时钟）
+        tui._last_press = (time.monotonic() - adapter.DOUBLE_CLICK_SECONDS - 0.1, tui.app.top + row)
+        with mock.patch.object(adapter, "clipboard") as fake:
+            tui._handle_event(Mouse("press", 0, 1, row))
+        fake.write_text.assert_not_called()
+
+    def test_double_click_on_gap_line_copies_nothing(self) -> None:
+        tui, _term = self.make()
+        lines = tui.transcript.all_lines(tui.app._body_width())
+        row = lines.index("") - tui.app.top
+        with mock.patch.object(adapter, "clipboard") as fake:
+            self.double_click(tui, row)
+        fake.write_text.assert_not_called()
+        self.assertIsNone(tui.app._flash)
+
+    def test_double_click_on_notice_line_copies_nothing(self) -> None:
+        tui, _term = self.make()
+        tui.notice("一行提示")
+        tui.app.render_frame()
+        with mock.patch.object(adapter, "clipboard") as fake:
+            self.double_click(tui, self.screen_row(tui, "一行提示"))
+        fake.write_text.assert_not_called()
+        self.assertIsNone(tui.app._flash)
+
+    def test_double_click_in_input_area_copies_nothing(self) -> None:
+        tui, _term = self.make()
+        tui.set_input("输入区的字")
+        tui.app.render_frame()
+        row = tui.app.transcript_height() + 1
+        with mock.patch.object(adapter, "clipboard") as fake:
+            self.double_click(tui, row)
+        fake.write_text.assert_not_called()
+        self.assertIsNone(tui.app._flash)
+
+    def test_double_click_clears_anchor_and_gesture(self) -> None:
+        """第一下按下会留下空选区；双击后它得消失，否则后面拖动会“没根”。"""
+        tui, _term = self.make()
+        with mock.patch.object(adapter, "clipboard") as fake:
+            fake.write_text.return_value = True
+            self.double_click(tui, self.screen_row(tui, "[回答]"))
+        self.assertIsNone(tui.app.sel_anchor)
+        self.assertIsNone(tui._gesture)
+        self.assertIsNone(tui._last_press)
+
+    def test_drag_without_a_new_press_does_not_select(self) -> None:
+        """双击把第二下按吃掉了：紧跟着的拖动不能凭空开一个选区。"""
+        tui, _term = self.make()
+        row = self.screen_row(tui, "[回答]")
+        with mock.patch.object(adapter, "clipboard") as fake:
+            fake.write_text.return_value = True
+            self.double_click(tui, row)
+            tui._handle_event(Mouse("drag", 0, 5, row + 1))
+        self.assertIsNone(tui.app.sel_anchor)
+
+    def test_double_click_when_scrolled_maps_the_visible_row(self) -> None:
+        """滚上去以后，屏幕行 → 绝对行仍按 `top` 偏移算。"""
+        tui, _term = self.make(height=8)
+        for index in range(12):
+            tui.message("user", f"历史{index}")
+        tui.app.render_frame()
+        line = self.line_of(tui, "历史8")
+        tui.app.scroll_to_line(line)
+        tui.app.render_frame()
+        self.assertEqual(tui.app.top, line)
+        with mock.patch.object(adapter, "clipboard") as fake:
+            fake.write_text.return_value = True
+            self.double_click(tui, 0)
+        fake.write_text.assert_called_once_with("历史8")
+
+    # -- 重放历史 ----------------------------------------------------
+    def test_double_click_copies_replayed_answer(self) -> None:
+        """恢复出来的历史也要能双击复制（以前整段历史是一个 BlockEntry）。"""
+        term = FakeTerminal(40, 20)
+        term.start()
+        tui = TuiUI(terminal=term)
+        tui._handler = lambda _event: None
+        session = unsaved_session([
+            {
+                "type": "message", "id": "1", "parentId": None,
+                "message": {"role": "user", "content": "历史提问"},
+            },
+            {
+                "type": "message", "id": "2", "parentId": "1",
+                "message": {"role": "assistant", "reasoning": "历史思考", "content": "历史回答"},
+            },
+        ])
+        tui.show_branch(session)
+        tui.app.render_frame()
+        with mock.patch.object(adapter, "clipboard") as fake:
+            fake.write_text.return_value = True
+            self.double_click(tui, self.screen_row(tui, "[回答]"))
+        fake.write_text.assert_called_once_with("历史回答")
+
+    def test_double_click_on_empty_replayed_answer_flashes(self) -> None:
+        """占位文案不是原文：不写剪贴板，但要说一句。"""
+        term = FakeTerminal(40, 20)
+        term.start()
+        tui = TuiUI(terminal=term)
+        tui._handler = lambda _event: None
+        session = unsaved_session([
+            {
+                "type": "message", "id": "1", "parentId": None,
+                "message": {"role": "assistant", "reasoning": "只思考了", "content": ""},
+            },
+        ])
+        tui.show_branch(session)
+        tui.app.render_frame()
+        with mock.patch.object(adapter, "clipboard") as fake:
+            self.double_click(tui, self.screen_row(tui, "（空，未进入上下文）"))
+        fake.write_text.assert_not_called()
+        self.assertEqual(tui.app._flash, "该消息没有正文")
+    def test_resume_replay_is_copyable(self) -> None:
+        """`/resume` 与启动时恢复走 `announce_resumed` → `UI.replay_branch`。"""
+        from chatcli.transcript import announce_resumed
+
+        term = FakeTerminal(40, 20)
+        term.start()
+        tui = TuiUI(terminal=term)
+        tui._handler = lambda _event: None
+        session = unsaved_session([
+            {
+                "type": "message", "id": "1", "parentId": None,
+                "message": {"role": "user", "content": "历史提问"},
+            },
+            {
+                "type": "message", "id": "2", "parentId": "1",
+                "message": {"role": "assistant", "reasoning": "历史思考", "content": "历史回答"},
+            },
+        ])
+        previous = ui.current()
+        ui.set_current(tui)
+        try:
+            with mock.patch.object(ui, "_current", tui):
+                announce_resumed(session)
+        finally:
+            ui.set_current(previous)
+        tui.app.render_frame()
+        with mock.patch.object(adapter, "clipboard") as fake:
+            fake.write_text.return_value = True
+            self.double_click(tui, self.screen_row(tui, "[回答]"))
+        fake.write_text.assert_called_once_with("历史回答")
+
+    def test_tree_switch_replay_is_copyable(self) -> None:
+        """`/tree` 切分支后重放的历史也是条目，不是一整块文本。"""
+        term = FakeTerminal(40, 20)
+        term.start()
+        tui = TuiUI(terminal=term)
+        tui._handler = lambda _event: None
+        session = unsaved_session([
+            {
+                "type": "message", "id": "1", "parentId": None,
+                "message": {"role": "user", "content": "旧提问"},
+            },
+            {
+                "type": "message", "id": "2", "parentId": "1",
+                "message": {"role": "assistant", "reasoning": "", "content": "旧回答"},
+            },
+        ])
+        previous = ui.current()
+        ui.set_current(tui)
+        try:
+            with mock.patch.object(ui, "_current", tui):
+                tree._print_switch(session)
+        finally:
+            ui.set_current(previous)
+        tui.app.render_frame()
+        with mock.patch.object(adapter, "clipboard") as fake:
+            fake.write_text.return_value = True
+            self.double_click(tui, self.screen_row(tui, "[回答]"))
+        fake.write_text.assert_called_once_with("旧回答")
+
+
+class ReplayParityTests(unittest.TestCase):
+    """重放的两个出口必须同形：plain 的 `branch_text()` 与 TUI 的条目。
+
+    这是 `branch_items()` 拆分的常驻护栏：以后谁改了前缀、空行规则或统计行文案，
+    只要两边不同步就立刻红。
+    """
+
+    def make_session(self) -> Session:
+        return unsaved_session([
+            {
+                "type": "message", "id": "1", "parentId": None,
+                "message": {"role": "user", "content": "第一问\n\n带空行"},
+            },
+            {
+                "type": "message", "id": "2", "parentId": "1",
+                "message": {
+                    "role": "assistant", "reasoning": "想一想\n\n再想",
+                    "content": "第一答\n\n收尾\n", "timings": {"elapsed": 1.2}, "usage": {},
+                },
+            },
+            {"type": "error", "id": "3", "parentId": "2", "message": "网关 500"},
+            # 连续两条错误：旧排版之间只隔一个空行
+            {"type": "error", "id": "3b", "parentId": "3", "message": "又超时"},
+            {
+                "type": "message", "id": "4", "parentId": "3b",
+                "message": {"role": "assistant", "reasoning": "", "content": "", "status": "t"},
+            },
+            {
+                "type": "message", "id": "5", "parentId": "4",
+                "message": {"role": "user", "content": "最后一问"},
+            },
+            {
+                "type": "message", "id": "6", "parentId": "5",
+                "message": {"role": "user", "content": "问完就报错"},
+            },
+            # 错误行紧跟消息：旧排版不前置空行，只后置一个
+            {"type": "error", "id": "7", "parentId": "6", "message": "超时"},
+        ])
+
+    def entries_lines(self, session: Session, width: int) -> list[str]:
+        from chatcli.transcript import branch_items
+        from chatcli.tui.transcript import Transcript, replay_entries
+
+        transcript = Transcript()
+        for item_entry in replay_entries(branch_items(session) or []).entries:
+            transcript.add(item_entry)
+        return [strip_text(line) for line in transcript.all_lines(width)]
+
+    def text_lines(self, session: Session, width: int) -> list[str]:
+        from chatcli.transcript import branch_text
+        from chatcli.tui.text import wrap
+
+        built = branch_text(session)
+        assert built is not None
+        return [strip_text(line) for line in wrap(built[0], width)]
+
+    def assert_same_layout(self, session: Session, width: int) -> None:
+        entries = self.entries_lines(session, width)
+        text = self.text_lines(session, width)
+        # plain 回放末尾多一个空行（`\n`.join 的副产品），条目不需要它
+        while entries and entries[-1] == "":
+            entries.pop()
+        while text and text[-1] == "":
+            text.pop()
+        self.assertEqual(entries, text)
+
+    def test_entry_rendering_matches_plain_text(self) -> None:
+        session = self.make_session()
+        for width in (20, 40, 73):
+            with self.subTest(width=width):
+                self.assert_same_layout(session, width)
+
+    def test_entry_rendering_matches_plain_text_without_reasoning(self) -> None:
+        """`SHOW_REASONING` 关掉时两边也不能分叉（思考段整个消失）。"""
+        session = self.make_session()
+        previous = config.SHOW_REASONING
+        config.SHOW_REASONING = False
+        try:
+            for width in (20, 40):
+                with self.subTest(width=width):
+                    self.assert_same_layout(session, width)
+        finally:
+            config.SHOW_REASONING = previous
+
+    def test_focus_line_matches_plain_text(self) -> None:
+        """`/edit` 后的视口定位：条目法算出的行，就是 plain 渲染里那行所在的显示行。
+
+        不能用旧的「`text.split("\\n")[:focus_line]`」当基准：`branch_text` 的每个列表
+        元素自身可能带 `\\n`（用户正文里的空行），旧算法在那种消息后面会少数两行。
+        """
+        from chatcli.transcript import branch_items
+        from chatcli.tui.transcript import Transcript, replay_entries
+
+        session = self.make_session()
+        width = 30
+        view = replay_entries(branch_items(session) or [])
+        transcript = Transcript()
+        for item_entry in view.entries:
+            transcript.add(item_entry)
+        plain = self.text_lines(session, width)
+        for focus_id, marker in (
+            ("1", "你 > 第一问"),
+            ("2", "[回答] 第一答"),
+            ("5", "你 > 最后一问"),
+        ):
+            with self.subTest(focus=focus_id):
+                expected = next(index for index, line in enumerate(plain) if marker in line)
+                entry, part = view.anchors[focus_id]
+                self.assertEqual(transcript.line_of_part(entry, part, width), expected)
+
+    def test_show_branch_focuses_multiline_answer_to_top(self) -> None:
+        """回归：旧的行号算法在「正文自带空行」的消息之后会少算行，把视口放高两行。"""
+        term = FakeTerminal(40, 10)
+        term.start()
+        tui = TuiUI(terminal=term)
+        tui._handler = lambda _event: None
+        tui.show_branch(self.make_session(), focus_id="2")
+        tui.app.render_frame()
+        window = tui.transcript.window(tui.app._body_width(), tui.app.top, 1)
+        self.assertIn("[回答] 第一答", strip_text(window[0]))
 
 
 class ScrollAndDockTests(unittest.TestCase):

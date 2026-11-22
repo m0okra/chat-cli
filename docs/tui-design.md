@@ -43,11 +43,11 @@ main.py ── 分发 /命令 ──► ui.py (UI Protocol)
                                     └── tui/
                                         input.py      读线程 → 事件队列
                                         editor.py     多行编辑器（T2 档）
-                                        transcript.py 条目模型 + 渲染缓存 + 选区
+                                        transcript.py 条目模型 + 渲染缓存 + 选区 + 按行定段
                                         panel.py      浮层列表（/tree、/resume 共用）
                                         clipboard.py  ctypes 读写剪贴板
                                         screen.py     屏幕缓冲 + 行差分 + 光标
-                                        app.py        帧循环 / 焦点 / 布局 / 浮层合成
+                                        app.py        帧循环 / 焦点 / 布局 / 浮层合成 / 双击命中
 ```
 
 **渲染策略**：不做通用组件树。屏幕是写死的四段垂直切分（transcript / 输入区 / 状态行 / 浮层），
@@ -266,12 +266,32 @@ Ctrl+D 不退出程序；`/` 命令 Tab 补全在编辑模式下关闭，其余�
 |---|---|
 | 左键拖选 | 字符级选区（**不做**双击选词） |
 | 松开鼠标 | 立即复制，剥掉 ANSI 与滚动条列，状态行 flash `已复制 N 字` |
+| **双击消息** | 只复制被点中那一段：双击思考只给思考，双击回答只给回答，双击用户发言只给用户正文 |
+| 双击其他东西 | 统计行、`[已中断]`、`[错误]`、空行、标题分隔线、输入区、状态行：**静默不回应**（不 flash、不写剪贴板） |
 | ~~Ctrl+Shift+C~~ | **做不了**：WT 在 legacy 键盘模式下把它发成 `0x03`，与 Ctrl+C 无法区分。松开即复制已经覆盖了这个需求 |
 | 右键 | 读剪贴板 → 走 bracketed paste 同一路径（>10 行照样折叠成 `[paste #N +M lines]`） |
 | 滚轮 | 3 行/格 |
 | 悬停滚动条 | 滑块由 `┃` 变整格 `█`（视觉变粗），轨道与正文宽度都不变 |
 | 拖动滚动条 | 按比例滚动；点轨道翻页 |
 | 拖到边缘 | 60ms timer 持续自动滚 |
+
+双击的判定与内容口径：
+
+- **两次按下落在同一行**（列不参与，因为复制单位是整段）、间隔 ≤ 500ms、在**第二次按下**时复制；
+  拖动会作废计时（拖过就不算双击），复制后计时器清零，所以三连击按“新的一对”算。
+- 复制的是**原文**：不合并连续空行、不折行、不带 ANSI、不带流式 `▍`、**也不裁尾**，开头的
+  `你 > ` / `[思考] ` / `[回答] ` 一律不包含。写剪贴板失败时 flash `已复制 N 字（写剪贴板失败）`。
+- 正文为空的 assistant（重放里的占位文案 `（空，未进入上下文）`）不写剪贴板，flash `该消息没有正文`。
+- 不做高亮：拖选的“看得见选了什么”由选区承担，双击的语义本身自解释。
+
+双击能生效的前提是那一行属于 `MessageEntry`。所以重放必须条目化：`/resume`、启动时 `-c/-r/-s` 恢复、
+`/tree` 切分支、`/edit` 提交后的历史不再是**一个** `BlockEntry`，而是 `branch_items()` +
+`replay_entries()` 造出来的 user/assistant 消息条目（统计行、`[已中断]` 变 `NoticeEntry`，
+`[错误]` 变带尾随空行的彩色块）。UI 层因此有两个入口：`show_branch()`（先清空，`/edit` 用）
+与 `replay_branch()`（追加，启动恢复 / `/resume` / `/tree` 切分支用）；plain 后端两者都退化成
+一次 `print_transcript()`。
+`test_tui_input.py::ReplayParityTests` 常驻断言「条目渲染 == plain 的 `branch_text()` 渲染」，
+两边的排版与前缀不会悄悄分叉。
 
 选区的实现要点：坐标是**转录区绝对行列**（列按显示列），高亮用 `slice_cells` 取“起始列落在区间内”的字符，
 所以双宽字符不会被排除在选意外（鼠标拖到“中”上就要整个“中”被选中）。高亮前先 `strip_ansi`：
@@ -306,7 +326,7 @@ Ctrl+D 不退出程序；`/` 命令 Tab 补全在编辑模式下关闭，其余�
 
 ASCII logo · markdown 渲染 · 思考折叠 · `@` 文件补全 · 图片/附件 · 主题系统 ·
 Kitty 协议协商 · OSC 52 兜底 · 跨会话输入历史持久化 · 顶部标题栏 · 输入框来源标注 ·
-双击选词 · 树面板增量过滤
+双击选词（双击只用于**整段复制**，不扩到词） · 树面板增量过滤
 
 ---
 
@@ -363,6 +383,7 @@ Kitty 协议协商 · OSC 52 兜底 · 跨会话输入历史持久化 · 顶部�
 | 拖滚动条会选中正文 | 用“指针当前是否在滚动条列”判断手势，拖离那一列就变成拖选 | press 时记手势（`scrollbar` / `selection`），drag/release 全按手势走 |
 | 输入区上下横线偶尔消失 | ① 编辑器没限制自身高度（长输入 + 补全列表）→ `App` 从**末尾**截断，正好截掉下边框；② 浮层按整屏居中，小终端 + 长树会压到状态行与输入区 | ① 编辑器限制到 `rows - 3`；② 浮层只在**转录区高度内**合成，面板高度上限 `height - 1` |
 | 浮层右边界上的全角字消失、右侧文字整体左移一格 | `composite()` 用严格切片 `slice_columns()` 拼右侧背景，跨边界的双宽字被**整字**丢弃，又没补那半格；左边界靠 `before` 后面的补空格碰巧没事 | 复用 `cover_columns()` 现成的 `straddle_gap()`，在右段前补上被遮住的半格（`panel.composite` 与跳转标记同一个修法） |
+| 重放后的视口定位在「正文自带空行」的消息之后偏高 | `show_branch` 用 `text.split("\\n")[:focus_line]` 数折行，而 `branch_text` 的每个列表元素**自身**就可能含 `\\n`（用户正文里的空行），于是少算两行 | 改成问转录区「那一段第一行在第几行」（`Transcript.line_of_part()`）——思考折行、前插空行都算在它自己头上 |
 
 另外给输入处理加了兑错：单个事件抛异常只出一条 `[界面错误]`，不再终止进程（
 这一条是 access violation 那次暴露的：一个按键 bug 不该让整个会话丢失）。
@@ -379,11 +400,11 @@ Kitty 协议协商 · OSC 52 兜底 · 跨会话输入历史持久化 · 顶部�
 | `chatcli/tui/screen.py` | 118 | 屏幕缓冲 + 行差分 + 同步输出 |
 | `chatcli/tui/input.py` | 311 | 读线程 + 序列切分 + 按键分类 + SGR 鼠标 |
 | `chatcli/tui/editor.py` | 438 | 多行输入区（T2 档） |
-| `chatcli/tui/transcript.py` | 190 | 三种条目 + 按宽度重排 + 增量重建 |
+| `chatcli/tui/transcript.py` | 321 | 三种条目 + 按宽度重排 + 增量重建 + 按行定段（双击复制）+ 重放条目化 |
 | `chatcli/tui/panel.py` | 167 | 浮层列表（`/tree`、`/edit`、`/resume`；`hint=` 给 TUI 专用键位脚栏） |
-| `chatcli/tui/app.py` | 456 | 四段布局 + 帧渲染 + 滚动/滚动条/选区 |
+| `chatcli/tui/app.py` | 467 | 四段布局 + 帧渲染 + 滚动/滚动条/选区 + `copy_at_row()` |
 | `chatcli/tui/clipboard.py` | 129 | Windows 剪贴板（ctypes） |
-| `chatcli/tui/adapter.py` | 381 | `TuiUI` + 帧循环 + 阻塞式 `choose()` |
+| `chatcli/tui/adapter.py` | 507 | `TuiUI` + 帧循环 + 阻塞式 `choose()` + 双击复制 |
 | `chatcli/edit.py` | 222 | `/edit` 的选择/预览/变更判定 + `Session.fork_with_edit()` |
 
 测试：`test_tui.py`（宽度/假终端/差分）、`test_tui_app.py`（画面黄金断言）、
@@ -394,7 +415,7 @@ Kitty 协议协商 · OSC 52 兜底 · 跨会话输入历史持久化 · 顶部�
 
 `main.py`（双路径 + `--plain` + `apply_branch` + `EditSubmit`/`CancelEdit`）、`chatcli/api.py`（取消信号）、
 `chatcli/commands.py`（去 `pending`、删 `/history` `/cancel`、加 `/edit`）、`chatcli/tree.py`（预填语义 + `NO_BRANCH`）、
-`chatcli/transcript.py`（`branch_text()` 带 focus 行号）、`chatcli/turn.py`（拆 begin/finish）、
+`chatcli/transcript.py`（`branch_items()` 中性重放结构 + `branch_text()` 渲染成文本，两种后端共用）、`chatcli/turn.py`（拆 begin/finish）、
 `chatcli/sessions.py`（`fork_with_edit()`）、`chatcli/presets.py`、`chatcli/ui.py`（编辑模式方法）。
 
 ### 不再使用而删掉的
