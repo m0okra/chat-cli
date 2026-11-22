@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 
-from . import api, config, console, presets, ui
+from . import api, console, presets, ui
 from .sessions import Session, node_label
 
 
@@ -44,8 +44,8 @@ def run_turn(messages: list[dict]) -> dict:
                     ttft = time.perf_counter() - t0
                 reasoning_chars += len(value)
                 reasoning_parts.append(value)
-                if not config.SHOW_REASONING:
-                    continue
+                # 始终交给界面：显示不显示由 UI 层按 config.SHOW_REASONING 决定，
+                # 这样 TUI 里打开开关能原地恢复之前隐藏的思考（落盘也不受影响）。
                 handle.append(value, reasoning=True)
             elif kind == "content":
                 if ttft is None:

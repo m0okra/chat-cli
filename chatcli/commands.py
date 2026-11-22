@@ -30,6 +30,7 @@ HELP_TEXT = """\
 /params          显示当前 preset（协议/模型/密钥状态/生效采样与会被丢弃的键）
 /preset [文件名] 切换模型预设；不带参数时在浮窗里选（TUI；行模式必须给文件名）
 /think on|off    开关思考模式（会话级，随会话存档）
+/show-reasoning  是否显示思考内容 on|off（仅本进程，不随会话存档）
 /help            显示本帮助
 """
 
@@ -47,6 +48,7 @@ COMMAND_HINTS: list[tuple[str, str]] = [
     ("/params", "当前 preset 与生效采样"),
     ("/preset", "切换模型预设（Ctrl+P 轮换）"),
     ("/think", "开关思考模式 on|off"),
+    ("/show-reasoning", "显示/隐藏思考内容 on|off"),
     ("/help", "显示帮助"),
 ]
 
@@ -122,6 +124,40 @@ def apply_think(state: ChatState, mode: str) -> None:
             "[提示] 该上游强制思考，无法关闭；要更快请把本预设的 thinking.effort 调低",
             console.YELLOW,
         )
+
+
+def apply_show_reasoning(mode: str) -> None:
+    """`/show-reasoning on|off`：纯显示开关，进程内生效，不写进会话。
+
+    思考本身照常请求、照常存档，统计行里的「思考 N 字」也不变——要改的是请求参数，
+    用 `/think`。plain 下已打印的内容收不回来，只影响之后的输出与回放。
+    """
+    if mode not in {"on", "off"}:
+        ui.current().notice(
+            f"[用法] /show-reasoning on|off　当前："
+            f"{'on' if config.SHOW_REASONING else 'off'}",
+            console.CYAN,
+        )
+        return
+    _set_show_reasoning(mode == "on")
+    if config.SHOW_REASONING:
+        ui.current().notice("[思考展示] 开", console.CYAN)
+    else:
+        ui.current().notice(
+            "[思考展示] 关（思考仍会生成并存档，只是不再显示）", console.CYAN
+        )
+
+
+def _set_show_reasoning(enabled: bool) -> None:
+    """改全局显示开关并立刻重绘（命令与 Ctrl+R 共用的那一步）。"""
+    config.set_show_reasoning(enabled)
+    ui.current().refresh_transcript()
+
+
+def toggle_show_reasoning() -> None:
+    """Ctrl+R：翻转思考显示。反馈只走状态行 flash，不与 Ctrl+P 的 notice 堆叠。"""
+    _set_show_reasoning(not config.SHOW_REASONING)
+    ui.current().flash("不显示思考" if not config.SHOW_REASONING else "显示思考")
 
 
 def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
@@ -254,6 +290,10 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
 
     if cmd == "/think":
         apply_think(state, arg)
+        return state
+
+    if cmd == "/show-reasoning":
+        apply_show_reasoning(arg)
         return state
 
     if cmd == "/edit":

@@ -25,7 +25,7 @@ import sys
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from . import console, render
+from . import config, console, render
 
 if TYPE_CHECKING:
     from .sessions import Session
@@ -99,6 +99,13 @@ class UI(Protocol):
         于是 `/resume` 之类在行模式下依旧是“追加打印”，行为和改造前一致。
         """
 
+    def refresh_transcript(self) -> None:
+        """按当前的全局显示开关重绘转录区（`/show-reasoning`）。
+
+        与 `clear_transcript()` 的区别：不清条目、不动滚动位置，只作废渲染缓存。
+        plain 后端是空操作：已经滚过去的 `[思考]` 收不回来，只影响之后的输出。
+        """
+
     def request_exit(self, text: str) -> None:
         """请求退出程序，`text` 是给 `choose()` 的默认动作之类的一次性说明。"""
 
@@ -147,6 +154,9 @@ class _PlainMessage:
     显示前会按 `config.MERGE_CONSECUTIVE_NEWLINES` 合并连续换行：思考与回答各走一条
     独立的 `StreamingNewlineMerger`，跨 chunk 的连续 `\n` 也能被识别；落盘用的原文
     不经过这里，所以存档不受影响。
+
+    思考段受 `config.SHOW_REASONING` 控制：关闭时整段不打印，正文前也不空行。
+    这是界面层的显示判断，`run_turn` 始终把思考交给 handle（TUI 要留着原文回看）。
     """
 
     def __init__(self, role: str) -> None:
@@ -170,6 +180,10 @@ class _PlainMessage:
         if not text:
             return
         if reasoning:
+            # 是否显示思考在这里拦：`run_turn` 只负责收集，显示归界面层。
+            # TUI 的对应判断在 `MessageEntry._render`（它要保留原文以便回看）。
+            if not config.SHOW_REASONING:
+                return
             text = self._reasoning_merger.feed(text)
             if not text:
                 return
@@ -269,6 +283,9 @@ class PlainUI:
     def clear_transcript(self) -> bool:
         """plain 下转录区就是滚过去的 stdout，清不掉也不需要清。"""
         return False
+
+    def refresh_transcript(self) -> None:
+        """plain 下已经打印的 `[思考]` 收不回来；之后的流式与回放会按新开关走。"""
 
     def request_exit(self, text: str) -> None:
         self.notice(text, console.CYAN)

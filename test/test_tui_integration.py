@@ -67,6 +67,7 @@ class RunTuiIntegrationTests(unittest.TestCase):
             config.EXPORTS_DIR,
             config.SYSTEM_PROMPT_FILE,
             config.PRESETS_DIR,
+            config.SHOW_REASONING,
             api.stream_chat,
         )
         prompt = base / "prompt.md"
@@ -96,6 +97,7 @@ class RunTuiIntegrationTests(unittest.TestCase):
             config.EXPORTS_DIR,
             config.SYSTEM_PROMPT_FILE,
             config.PRESETS_DIR,
+            config.SHOW_REASONING,
             api.stream_chat,
         ) = self._saved
         presets.reset_state()
@@ -108,8 +110,7 @@ class RunTuiIntegrationTests(unittest.TestCase):
         class BoundedTui(adapter.TuiUI):
             def __init__(self, *args, **kwargs):
                 kwargs.pop("commands", None)
-                kwargs.pop("status_provider", None)
-                super().__init__(terminal=term)
+                super().__init__(terminal=term, **kwargs)
                 test.tui = self
 
             def start(self) -> None:  # 不碰真 stdin
@@ -231,6 +232,120 @@ class RunTuiIntegrationTests(unittest.TestCase):
         written = "".join(self.term.raw_writes)
         self.assertIn("预设 zzz.json", written)
         self.assertNotIn("[轮换预设]", written)
+
+    def test_show_reasoning_off_hides_stream_and_existing_rows(self) -> None:
+        """关掉后：新生成的思考不打，之前已经画出来的思考也随重绘一起消失。"""
+
+        def stream_with_reasoning(messages):
+            yield "reasoning", "先想一下"
+            yield "content", "正式回答"
+            yield "finish", "stop"
+
+        api.stream_chat = stream_with_reasoning
+        script = [[Key(char)] for char in "你好"] + [[Key("\r")]]
+        script += [[] for _ in range(30)]
+        script += [[Key(char)] for char in "/show-reasoning off"] + [[Key("\r")]]
+        script += [[] for _ in range(4)]
+        script += [[Key(char)] for char in "再来"] + [[Key("\r")]]
+        script += [[] for _ in range(40)]
+        self.reader.script = script
+
+        state = ChatState(new_session())
+        with self._patch():
+            entry.run_tui(state)
+
+        screen = "\n".join(self.term.screen_lines())
+        self.assertIn("[思考展示] 关", screen)
+        self.assertIn("正式回答", screen)
+        self.assertNotIn("[思考]", screen)
+        self.assertNotIn("先想一下", screen)
+        # 请求参数不受影响：思考开还是开
+        self.assertTrue(presets.thinking())
+
+    def test_show_reasoning_on_reveals_turn_generated_while_hidden(self) -> None:
+        """隐藏期间生成的那轮思考也要留在条目里，打开开关才能原地恢复。"""
+        calls = 0
+
+        def stream_with_reasoning(messages):
+            nonlocal calls
+            calls += 1
+            yield "reasoning", f"第{calls}次思考"
+            yield "content", f"第{calls}次回答"
+            yield "finish", "stop"
+
+        api.stream_chat = stream_with_reasoning
+        previous = config.SHOW_REASONING
+        config.SHOW_REASONING = False
+        try:
+            state = ChatState(new_session())
+            script = [[Key(char)] for char in "你好"] + [[Key("\r")]]
+            script += [[] for _ in range(30)]
+            script += [[Key(char)] for char in "/show-reasoning on"] + [[Key("\r")]]
+            script += [[] for _ in range(6)]
+            self.reader.script = script
+            with self._patch():
+                entry.run_tui(state)
+        finally:
+            config.SHOW_REASONING = previous
+
+        screen = "\n".join(self.term.screen_lines())
+        self.assertIn("[思考展示] 开", screen)
+        self.assertIn("[思考] 第1次思考", screen)
+        self.assertIn("第1次回答", screen)
+
+    def test_ctrl_r_hides_reasoning_and_updates_status(self) -> None:
+        """Ctrl+R 与 `/show-reasoning` 同一条路：只改显示，不动请求参数。"""
+
+        def stream_with_reasoning(messages):
+            yield "reasoning", "先想一下"
+            yield "content", "正式回答"
+            yield "finish", "stop"
+
+        api.stream_chat = stream_with_reasoning
+        script = [[Key(char)] for char in "你好"] + [[Key("\r")]]
+        script += [[] for _ in range(30)]
+        script += [[Key("\x12")]]
+        script += [[] for _ in range(10)]
+        self.reader.script = script
+
+        state = ChatState(new_session())
+        with self._patch():
+            entry.run_tui(state)
+
+        screen = "\n".join(self.term.screen_lines())
+        self.assertIn("正式回答", screen)
+        self.assertNotIn("[思考]", screen)
+        self.assertNotIn("先想一下", screen)
+        self.assertTrue(presets.thinking())
+
+        # 状态行：左欄不变，提示挂在上下文中段末尾（flash 期间中段会被挤掉，
+        # 所以直接问 status provider，而不是看那一帧屏幕）
+        status = self.tui.status_provider()
+        self.assertNotIn("不显示思考", status.left)
+        self.assertRegex(status.middle, r"^上下文 \d+ 条 / \d+ 字 不显示思考$")
+
+    def test_ctrl_r_restores_hidden_reasoning(self) -> None:
+        """再按一次 Ctrl+R：思考原处回来（靠条目缓存作废重绘）。"""
+
+        def stream_with_reasoning(messages):
+            yield "reasoning", "先想一下"
+            yield "content", "正式回答"
+            yield "finish", "stop"
+
+        api.stream_chat = stream_with_reasoning
+        script = [[Key(char)] for char in "你好"] + [[Key("\r")]]
+        script += [[] for _ in range(30)]
+        script += [[Key("\x12")]] + [[] for _ in range(6)]
+        script += [[Key("\x12")]] + [[] for _ in range(10)]
+        self.reader.script = script
+
+        state = ChatState(new_session())
+        with self._patch():
+            entry.run_tui(state)
+
+        screen = "\n".join(self.term.screen_lines())
+        self.assertIn("[思考] 先想一下", screen)
+        self.assertNotIn("不显示思考", screen)
 
     def make_saved_session(self, prompt: str, question: str) -> Path:
         session = new_session(prompt)

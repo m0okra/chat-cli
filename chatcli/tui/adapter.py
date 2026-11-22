@@ -68,6 +68,11 @@ class RotatePreset:
 
 
 @dataclass(frozen=True)
+class ToggleReasoning:
+    """Ctrl+R：显示/隐藏思考内容（仅 TUI，纯显示开关）。"""
+
+
+@dataclass(frozen=True)
 class EditSubmit:
     """编辑模式里按 Enter 提交的被改文本。"""
 
@@ -80,7 +85,14 @@ class CancelEdit:
 
 
 HighLevel = (
-    Submit | Interrupt | Exit | ToggleTree | RotatePreset | EditSubmit | CancelEdit
+    Submit
+    | Interrupt
+    | Exit
+    | ToggleTree
+    | RotatePreset
+    | ToggleReasoning
+    | EditSubmit
+    | CancelEdit
 )
 
 
@@ -274,6 +286,11 @@ class TuiUI:
         if name == "ctrl+p" and not self.edit_mode:
             # 轮换模型预设：只改运行时，落盘要等下一条消息（见 presets.persist_if_dirty）
             handler(RotatePreset())
+            return
+
+        if name == "ctrl+r" and not self.edit_mode:
+            # 纯显示开关：不动请求/会话，由上层决定是否受生成中限制
+            handler(ToggleReasoning())
             return
 
         result = self.editor.handle(event.data)
@@ -567,6 +584,12 @@ class TuiUI:
         self.app.scroll_to_bottom()
         self.app.request_render()
         return True
+
+    def refresh_transcript(self) -> None:
+        """显示开关变了：只作废渲染缓存并重绘，不清条目、不动选区。"""
+        with self.lock:
+            self.transcript.invalidate_all()
+        self.app.request_render()
 
     def request_exit(self, text: str) -> None:
         self.notice(text, console.CYAN)

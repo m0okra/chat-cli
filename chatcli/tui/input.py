@@ -83,6 +83,7 @@ _CONTROL = {
     "\x0c": "ctrl+l",
     "\x0e": "ctrl+n",
     "\x10": "ctrl+p",
+    "\x12": "ctrl+r",
     "\x15": "ctrl+u",
     "\x17": "ctrl+w",
     "\x1a": "ctrl+z",

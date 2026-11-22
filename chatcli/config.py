@@ -58,8 +58,20 @@ DEFAULT_SAMPLING: dict[str, float] = {
 }
 
 # ---------------------------------------------------------------- 显示
-SHOW_REASONING = True       # 是否打印思考过程（含 /resume 与 /history 的回放）
+# 是否显示思考内容（流式与 /resume、/tree 的回放）。纯显示层开关：思考照常请求、
+# 照常存档，统计行里的「思考 N 字」也不变。--hide-reasoning 与 /show-reasoning 改它，
+# 只在本进程生效，不写进会话文件。改值走 set_show_reasoning()，别在别处直接赋值。
+SHOW_REASONING = True
 MERGE_CONSECUTIVE_NEWLINES = True   # 渲染消息时把连续的 \n 收缩成一个（不改存档/导出）
+
+
+def set_show_reasoning(enabled: bool) -> None:
+    """切换思考内容的显示（`--hide-reasoning` / `/show-reasoning`）。
+
+    只影响显示，不影响请求参数与存档；进程内全局，重启回到默认 True。
+    """
+    global SHOW_REASONING
+    SHOW_REASONING = bool(enabled)
 
 
 def set_system_prompt_file(path: str | Path) -> Path:

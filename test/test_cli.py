@@ -56,6 +56,7 @@ class ChatTestBase(unittest.TestCase):
             "SESSIONS_DIR": config.SESSIONS_DIR,
             "EXPORTS_DIR": config.EXPORTS_DIR,
             "PRESETS_DIR": config.PRESETS_DIR,
+            "SHOW_REASONING": config.SHOW_REASONING,
             "stream_chat": api.stream_chat,
         }
         config.SYSTEM_PROMPT_FILE = self.prompt_file
@@ -79,6 +80,7 @@ class ChatTestBase(unittest.TestCase):
         config.SESSIONS_DIR = self._saved["SESSIONS_DIR"]
         config.EXPORTS_DIR = self._saved["EXPORTS_DIR"]
         config.PRESETS_DIR = self._saved["PRESETS_DIR"]
+        config.SHOW_REASONING = self._saved["SHOW_REASONING"]
         api.stream_chat = self._saved["stream_chat"]
         presets.reset_state()
 
@@ -679,6 +681,12 @@ class PlainMessageSpacingTests(unittest.TestCase):
         with mock.patch.object(config, "MERGE_CONSECUTIVE_NEWLINES", False):
             rendered = self.render([("a\n", False), ("\n\n", False), ("b", False)])
         self.assertEqual(rendered, "\n[回答] a\n\n\nb\n")
+
+    def test_hides_reasoning_when_disabled(self) -> None:
+        """显示开关在界面层生效：隐藏时思考整段不打，正文也不被空行隔开。"""
+        with mock.patch.object(config, "SHOW_REASONING", False):
+            rendered = self.render([("想", True), ("答案", False)])
+        self.assertEqual(rendered, "\n[回答] 答案\n")
 
 
 class NewlineMergeTests(ChatTestBase):
@@ -1372,6 +1380,71 @@ class PresetBootstrapTests(ChatTestBase):
         self.assertFalse((self.presets_dir / "default.json").exists())
 
 
+class ShowReasoningTests(ChatTestBase):
+    """`/show-reasoning` 与 `--hide-reasoning`：只改显示，不改请求与存档。"""
+
+    def test_command_off_hides_stream_but_keeps_stats_and_archive(self) -> None:
+        code, out = self.run_cli(["/show-reasoning off", "问题", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertIn("[思考展示] 关", out)
+        self.assertNotIn("[思考]", out)
+        self.assertNotIn("思考内容", out)
+        self.assertIn("思考 4 字", out)   # 统计行仍透出存在思考
+        message = self.messages()[-1]["message"]
+        self.assertEqual(message["reasoning"], "思考内容")
+        self.assertEqual(message["content"], "回答内容")
+
+    def test_command_on_shows_reasoning_again(self) -> None:
+        code, out = self.run_cli(
+            ["/show-reasoning off", "/show-reasoning on", "问题", "/exit"]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("[思考展示] 开", out)
+        self.assertIn("[思考] 思考内容", out)
+
+    def test_invalid_argument_prints_usage_and_keeps_state(self) -> None:
+        code, out = self.run_cli(["/show-reasoning maybe", "问题", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertIn("[用法] /show-reasoning on|off", out)
+        self.assertIn("当前：on", out)
+        self.assertIn("[思考] 思考内容", out)
+
+    def test_missing_argument_prints_usage(self) -> None:
+        code, out = self.run_cli(["/show-reasoning", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertIn("[用法] /show-reasoning on|off", out)
+        self.assertIn("当前：on", out)
+
+    def test_not_persisted_into_session(self) -> None:
+        self.run_cli(["问题", "/show-reasoning off", "/exit"])
+        self.assertEqual(self.settings(), [])
+        header = self.objects()[0]
+        self.assertNotIn("show_reasoning", header)
+
+    def test_hide_flag_hides_live_stream(self) -> None:
+        code, out = self.run_cli(["问题", "/exit"], argv=["--hide-reasoning"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("[思考]", out)
+        self.assertIn("[回答] 回答内容", out)
+
+    def test_hide_flag_hides_replay_on_continue(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        code, out = self.run_cli(["/exit"], argv=["--continue", "--hide-reasoning"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("[思考]", out)
+        self.assertNotIn("思考内容", out)
+        self.assertIn("[回答] 回答内容", out)
+        self.assertIn("思考 4 字", out)
+
+    def test_command_can_override_hide_flag(self) -> None:
+        code, out = self.run_cli(
+            ["/show-reasoning on", "问题", "/exit"], argv=["--hide-reasoning"]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("[思考展示] 开", out)
+        self.assertIn("[思考] 思考内容", out)
+
+
 class EntryPointTests(unittest.TestCase):
     def test_help_exits_zero(self) -> None:
         with redirect_stdout(io.StringIO()) as buf, self.assertRaises(SystemExit) as ctx:
@@ -1380,11 +1453,13 @@ class EntryPointTests(unittest.TestCase):
         self.assertIn("--continue", buf.getvalue())
         self.assertIn("--prompt-file", buf.getvalue())
         self.assertIn("--model-preset", buf.getvalue())
+        self.assertIn("--hide-reasoning", buf.getvalue())
 
     def test_help_text_lists_every_command(self) -> None:
         for cmd in [
             "/exit", "/tree", "/edit", "/new", "/clone", "/resume", "/session",
             "/system", "/params", "/preset", "/think", "/export", "/help",
+            "/show-reasoning",
         ]:
             self.assertIn(cmd, HELP_TEXT)
 

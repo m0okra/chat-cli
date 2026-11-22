@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main as entry  # noqa: E402
 from chatcli import config, console, presets, tree, ui  # noqa: E402
 from chatcli.sessions import Session  # noqa: E402
-from chatcli.tui.adapter import Exit, Interrupt, Submit, TuiUI  # noqa: E402
+from chatcli.tui.adapter import Exit, Interrupt, Submit, ToggleReasoning, TuiUI  # noqa: E402
 from chatcli.tui import adapter  # noqa: E402
 from chatcli.tui.editor import Completion, Editor  # noqa: E402
 from chatcli.tui.input import Key, Mouse, Paste, classify, split_sequences  # noqa: E402
@@ -161,6 +161,7 @@ class SplitTests(unittest.TestCase):
     def test_classify_common_keys(self) -> None:
         self.assertEqual(classify("\r"), "enter")
         self.assertEqual(classify("\x03"), "ctrl+c")
+        self.assertEqual(classify("\x12"), "ctrl+r")
         self.assertEqual(classify("\x1b[A"), "up")
         self.assertEqual(classify("\x1b[1;5C"), "ctrl+right")
         self.assertEqual(classify("\x1b"), "esc")
@@ -405,6 +406,22 @@ class AdapterTests(unittest.TestCase):
         tui._handle_event(Key("\x1b"))
         self.assertEqual(len(events), 1)
         self.assertEqual(type(events[0]).__name__, "ToggleTree")
+
+    def test_ctrl_r_emits_toggle_reasoning(self) -> None:
+        """Ctrl+R 只发高层事件：控制码不漏进输入区，也不吞掉已输入的文字。"""
+        tui, _term, events = self.make()
+        tui._handle_event(Key("abc"))
+        tui._handle_event(Key("\x12"))
+        self.assertEqual(events, [ToggleReasoning()])
+        self.assertEqual(tui.editor.text, "abc")
+        self.assertNotIn("\x12", tui.editor.text)
+
+    def test_ctrl_r_does_nothing_in_edit_mode(self) -> None:
+        tui, _term, events = self.make()
+        tui.begin_edit("原消息")
+        tui._handle_event(Key("\x12"))
+        self.assertEqual(events, [])
+        self.assertEqual(tui.editor.text, "原消息")
 
     def test_paste_event_goes_through_folding(self) -> None:
         tui, _term, _events = self.make()
@@ -1084,6 +1101,36 @@ class ReplayParityTests(unittest.TestCase):
                     self.assert_same_layout(session, width)
         finally:
             config.SHOW_REASONING = previous
+
+    def test_toggling_reasoning_redraws_cached_entries(self) -> None:
+        """`/show-reasoning` 靠 `invalidate_all()` 重绘：关时不画，开回来能原地出现。
+
+        条目自身的缓存也必须作废，否则 TUI 里的开关只能影响之后新建的条目。
+        """
+        from chatcli.transcript import branch_items
+        from chatcli.tui.transcript import Transcript, replay_entries
+
+        session = self.make_session()
+        transcript = Transcript()
+        for item_entry in replay_entries(branch_items(session) or []).entries:
+            transcript.add(item_entry)
+
+        def rendered() -> str:
+            return "\n".join(strip_text(line) for line in transcript.all_lines(40))
+
+        previous = config.SHOW_REASONING
+        config.SHOW_REASONING = False
+        try:
+            transcript.invalidate_all()
+            hidden = rendered()
+        finally:
+            config.SHOW_REASONING = previous
+        self.assertNotIn("[思考]", hidden)
+        self.assertNotIn("想一想", hidden)
+
+        transcript.invalidate_all()
+        shown = rendered()
+        self.assertIn("[思考] 想一想", shown)
 
     def test_focus_line_matches_plain_text(self) -> None:
         """`/edit` 后的视口定位：条目法算出的行，就是 plain 渲染里那行所在的显示行。

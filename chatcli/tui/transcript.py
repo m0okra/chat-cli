@@ -262,6 +262,16 @@ class Transcript:
         self._width = None
         self._dirty_from = 0
 
+    def invalidate_all(self) -> None:
+        """全局显示开关变了（`/show-reasoning`）：所有条目的渲染缓存作废、全量重建。
+
+        条目内容（`MessageEntry` 的 reasoning/answer）原样保留，所以关 → 开能把之前
+        隐藏的思考原处恢复出来；条目个数与滚动位置不受影响（越界由 `App` 自行夹紧）。
+        """
+        for entry in self.entries:
+            entry.invalidate()
+        self._dirty_from = 0
+
     # -- 读取 ----------------------------------------------------------
     def _ensure(self, width: int) -> None:
         if self._width != width:

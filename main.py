@@ -10,6 +10,8 @@
   存档进会话文件，继续会话时从存档重放
 - 思考开关是**会话级运行时状态**：切 preset 时按文件里的 enabled 重置，`/think` 改它，
   随会话存档并在 resume 时恢复
+- 思考内容的**显示**是进程级开关：`--hide-reasoning` 定初值，`/show-reasoning on|off`
+  或 TUI 的 Ctrl+R 改它；只影响流式与回放的输出，请求、存档、统计行都不变，也不写进会话
 - 会话保存在 sessions/*.jsonl（pi 风格的 id/parentId 树，version 2），每条记录立即 append；
   会话只存 preset 文件名与 thinking，不存具体参数
 - 启动：默认新开；--continue 继续最近一次；--resume 列表选择；--session 前缀打开；
@@ -20,7 +22,7 @@
   自动降级为逐行打印的行模式（也是全部单元测试走的路）
 - /export 把当前分支的对话（正文，不含思考）导出成 exports/<会话文件主干>.md
 - 命令：/exit /tree /edit /export /new /clone /resume /session /system /params /preset
-  /think /help
+  /think /show-reasoning /help
 - 退出（/exit、Ctrl+C、EOF）时提示 `-s <id>`，方便下次继续本会话（未落盘则不打）
 """
 
@@ -30,7 +32,13 @@ import argparse
 import sys
 
 from chatcli import api, config, console, edit, presets, ui
-from chatcli.commands import COMMAND_HINTS, ChatState, dispatch, rotate_preset
+from chatcli.commands import (
+    COMMAND_HINTS,
+    ChatState,
+    dispatch,
+    rotate_preset,
+    toggle_show_reasoning,
+)
 from chatcli.session_info import context_info
 from chatcli.sessions import (
     Session,
@@ -67,6 +75,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
              "与 --continue/--resume/--session 同用时，若真的恢复了已有会话则提示并忽略",
     )
     parser.add_argument(
+        "--hide-reasoning", action="store_true",
+        help="不显示思考内容（只影响显示：思考照常请求并存档；会话内可用 /show-reasoning on 打开）",
+    )
+    parser.add_argument(
         "--plain", action="store_true",
         help="强制使用行模式（默认：终端是 TTY 时进入全屏界面，否自动降级为行模式）",
     )
@@ -77,6 +89,12 @@ def apply_prompt_file(args: argparse.Namespace) -> None:
     """新建会话前应用 -p；没给就什么都不做（沿用默认 prompt.md）。"""
     if args.prompt_file:
         config.set_system_prompt_file(args.prompt_file)
+
+
+def apply_display_flags(args: argparse.Namespace) -> None:
+    """应用 --hide-reasoning。必须在任何回放之前调，否则启动时历史里的 [思考] 还会打出来。"""
+    if args.hide_reasoning:
+        config.set_show_reasoning(False)
 
 
 def note_prompt_file_ignored(args: argparse.Namespace) -> None:
@@ -180,6 +198,7 @@ def run_tui(state: ChatState, is_new: bool = False) -> None:
         Interrupt,
         RotatePreset,
         Submit,
+        ToggleReasoning,
         ToggleTree,
     )
     from chatcli.tui.editor import Completion
@@ -190,11 +209,13 @@ def run_tui(state: ChatState, is_new: bool = False) -> None:
 
     def status() -> StatusInfo:
         thinking = "思考开" if presets.thinking() else "思考关"
+        # 关掉思考展示时补在中段末尾：左栏宽度不变，反复切换不会把上下文前后的位置挪动
+        display = "" if config.SHOW_REASONING else " 不显示思考"
         current = state.session
         count, chars = context_info(current)
         return StatusInfo(
             left=f"{presets.current().model} · {thinking}",
-            middle=f"上下文 {count} 条 / {chars} 字",
+            middle=f"上下文 {count} 条 / {chars} 字{display}",
             right="生成中…" if tui.busy else "",
         )
 
@@ -239,6 +260,13 @@ def run_tui(state: ChatState, is_new: bool = False) -> None:
                     tui.flash("正在生成中，等本轮结束再切预设")
                     return
                 rotate_preset()
+                return
+            if isinstance(event, ToggleReasoning):
+                # 与 /show-reasoning 一致：同样在生成中拒绝，保持快捷键与命令同语义
+                if tui.busy:
+                    tui.flash("正在生成中，等本轮结束再切换思考显示")
+                    return
+                toggle_show_reasoning()
                 return
             if isinstance(event, CancelEdit):
                 target = state.edit_target
@@ -427,6 +455,7 @@ def _restore_session_preset(session: Session) -> None:
 def main(argv: list[str] | None = None) -> int:
     console.setup()
     args = parse_args(argv)
+    apply_display_flags(args)
 
     try:
         presets.ensure_dir()
