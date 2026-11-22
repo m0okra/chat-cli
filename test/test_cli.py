@@ -275,6 +275,30 @@ class SessionPersistenceTests(ChatTestBase):
         self.assertIsNotNone(picked)
         self.assertEqual(picked.path.resolve(), second.resolve())
 
+    def test_picker_title_is_single_line(self) -> None:
+        """回归：两行标题里的 `\\n` 会把浮层上边框从“：”到右上角整段吃掉。"""
+        self.run_cli(["甲", "/exit"])
+
+        class FakeUI:
+            title = None
+
+            def choose(
+                self, title, rows, prompt, extra_keys=None, hint=None, initial_key=None
+            ):
+                self.title = title
+                return None
+
+        fake = FakeUI()
+        previous = ui.current()
+        ui.set_current(fake)
+        try:
+            self.assertIsNone(sessions.pick_session(None))
+        finally:
+            ui.set_current(previous)
+        self.assertNotIn("\n", fake.title)
+        self.assertIn("已保存的会话", fake.title)
+        self.assertNotIn("上下文", fake.title)   # 第二行说明已移除
+
     def test_picker_colors_the_current_session_like_the_title(self) -> None:
         """当前会话不再缀“←当前”，改为整行用标题同色（CYAN）标出。"""
         self.run_cli(["甲问题", "/exit"])

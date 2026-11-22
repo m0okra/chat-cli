@@ -712,15 +712,8 @@ def pick_session(current: Session | None = None) -> Session | None:
         ui.current().notice("[提示] 没有可用的已保存会话", console.CYAN)
         return None
 
-    title = (
-        console.colorize("已保存的会话（按最后修改倒序）：", console.CYAN)
-        + "\n"
-        + console.colorize(
-            "  上下文 = 当前分支最近一次请求的 token（≈此刻占用）；"
-            "累计 = 全文件所有请求之和",
-            console.DIM,
-        )
-    )
+    # 浮层标题是上边框里的标签，必须是单行：换行符会把上边框右半截顶到下一行再被擦掉
+    title = console.colorize("已保存的会话（按最后修改倒序）：", console.CYAN)
     rows: list[tuple[str, str]] = []
     for index, meta in enumerate(metas, 1):
         preview = console.truncate_display(meta["first_user"] or "(无用户消息)", 36)
