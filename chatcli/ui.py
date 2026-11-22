@@ -69,6 +69,7 @@ class UI(Protocol):
         prompt: str,
         extra_keys: dict[str, str] | None = None,
         hint: str | None = None,
+        initial_key: str | None = None,
     ) -> str | None:
         """在若干行里选一个。rows 是 (key, 已排好的文本行)，返回被选中的 key；取消返回 None。
 
@@ -79,6 +80,9 @@ class UI(Protocol):
 
         `prompt` 是 plain 后端的输入提示（那里真的能打字）；TUI 浮层不能输入，
         所以另给一条只描述键位的 `hint`，不传就退回搬 `prompt`。
+
+        `initial_key` 是浮层打开时要选中（并尽量垂直居中）的行；`/tree` 与 `/edit`
+        用它对准当前 leaf。plain 后端忽略它：那里是靠手打编号，没有视口可以居中。
         """
 
 
@@ -243,8 +247,10 @@ class PlainUI:
         prompt: str,
         extra_keys: dict[str, str] | None = None,
         hint: str | None = None,
+        initial_key: str | None = None,
     ) -> str | None:
-        # hint 只服务于 TUI 浮层；plain 这里真的能打字，用 prompt 就行
+        # hint 只服务于 TUI 浮层；plain 这里真的能打字，用 prompt 就行。
+        # initial_key 同样只服务于浮层视口：行模式靠手打编号，没有“居中”可谈。
         if title:
             print(title)
         keys = set()

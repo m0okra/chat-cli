@@ -1483,6 +1483,51 @@ class PanelTests(unittest.TestCase):
         result = tui.choose("标题", [("1", "第一行")], "选择 > ")
         self.assertIsNone(result)
 
+    def test_choose_opens_on_the_initial_key(self) -> None:
+        tui, _term = self.make(width=60, height=20)
+        rows = [(str(index), f"node{index}") for index in range(50)]
+        tui.reader = ScriptedReader([[Key("\r")]])
+        result = tui.choose("标题", rows, "选择 > ", initial_key="30")
+        self.assertEqual(result, "30")
+
+    def test_panel_centers_the_initial_key(self) -> None:
+        from chatcli.tui.panel import Panel
+
+        rows = [(str(index), f"row{index}") for index in range(100)]
+        panel = Panel("标题", rows, "提示", initial_key="50")
+        lines = panel.render(60, 30)
+        visible = panel.size(60, 30)[1] - 4
+
+        self.assertEqual(panel.selected, 50)
+        self.assertEqual(panel.scroll, 50 - (visible - 1) // 2)
+        self.assertIn("row50", "\n".join(lines))
+
+    def test_panel_initial_key_near_the_top_stays_at_the_top(self) -> None:
+        from chatcli.tui.panel import Panel
+
+        rows = [(str(index), f"row{index}") for index in range(100)]
+        panel = Panel("标题", rows, "提示", initial_key="3")
+        panel.render(60, 30)
+        self.assertEqual(panel.scroll, 0)
+
+    def test_panel_initial_key_near_the_bottom_clamps_to_the_last_page(self) -> None:
+        from chatcli.tui.panel import Panel
+
+        rows = [(str(index), f"row{index}") for index in range(100)]
+        panel = Panel("标题", rows, "提示", initial_key="99")
+        panel.render(60, 30)
+        visible = panel.size(60, 30)[1] - 4
+        self.assertEqual(panel.scroll, len(rows) - visible)
+
+    def test_panel_unknown_initial_key_falls_back_to_the_top(self) -> None:
+        from chatcli.tui.panel import Panel
+
+        rows = [(str(index), f"row{index}") for index in range(100)]
+        panel = Panel("标题", rows, "提示", initial_key="nope")
+        panel.render(60, 30)
+        self.assertEqual(panel.selected, 0)
+        self.assertEqual(panel.scroll, 0)
+
     def test_extra_key_returns_sentinel(self) -> None:
         tui, _term = self.make()
         tui.reader = ScriptedReader([[Key("u")]])

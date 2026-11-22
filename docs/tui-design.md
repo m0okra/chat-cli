@@ -152,7 +152,7 @@ message(role, text) -> handle            # handle.append(chunk) 流式更新
 block(text)                              # /help /params /system /export 结果
 notice(text, color=DIM)                  # [已导出] / 报错 / 中断提示
 flash(text)                              # 状态行右侧 3 秒反馈（plain 退化为 notice）
-choose(title, rows) -> int | None        # /tree、/resume
+choose(title, rows, initial_key=None) -> key | None   # /tree、/resume、/edit
 set_input(text)                          # /tree 预填
 clear_transcript()                       # 切分支后重建
 # 编辑模式（只有 TUI 实现）
@@ -181,7 +181,9 @@ begin_edit(text) / end_edit()                   # 亮蓝边框 + 常驻状态提
 ## 5. `/tree` 规格
 
 - 浮层 + 上下选择；默认列全部节点，`u` 在两模式间切换；保留 `[id]` 前缀（对照 jsonl 的唯一线索）；
-  选中行用 `> ` 前缀 + 反显；`●/○` 只表示"是否在活动路径上"，和光标位置是两个维度
+  选中行反显；`●/○` 只表示“是否在活动路径上”，当前节点用 `◉` 标出，行尾不再缀
+  `← 当前`；打开时把当前节点尽量垂直居中，靠近首尾时贴边。`/edit` 的树面板同此处理
+- `/resume` 列表同样不再追加行尾 `←当前`：当前会话整行用标题同色的 `CYAN` 标出
 - **user 选中**：原文预填进输入区（光标在末尾）；界面清空并重放到它的父节点
   （正常就是这条 user 前面的 assistant）。父节点只通过 `preview_leaf` 写**内存**，
   不产生 leaf 记录；按 Enter 发送时新 user 的 `parentId` 记录分叉点

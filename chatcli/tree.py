@@ -93,9 +93,10 @@ def _format_node(session: Session, entry: dict, active: set[str]) -> str:
                 suffix += f" · {total} tok"
             color = console.CYAN if entry["id"] in active else console.DIM
 
-    line = f"{mark} [{entry['id']}] {console.pad_display(tag, 10)} {console.truncate_display(text, 50)}{suffix}"
     if entry["id"] == session.leaf:
-        line += "  ← 当前"
+        # 当前节点用圆环标出；行尾不再缀“← 当前”，长会话里那个标记太容易漏看
+        mark = "◉"
+    line = f"{mark} [{entry['id']}] {console.pad_display(tag, 10)} {console.truncate_display(text, 50)}{suffix}"
     return console.colorize(line, color)
 
 
@@ -167,10 +168,8 @@ def tree_rows(session: Session, user_only: bool = False) -> list[tuple[str, str]
     _, children, roots = build_tree(session, user_only=user_only)
     active = session.active_ids()
 
-    mark = "●" if session.leaf is None else "○"
+    mark = "◉" if session.leaf is None else "○"
     line = f"{mark} [0] {console.pad_display('空起点', 10)}── 仅系统提示词 ──"
-    if session.leaf is None:
-        line += "  ← 当前"
     rows: list[tuple[str, str]] = [
         ("0", console.colorize(line, console.CYAN if session.leaf is None else console.DIM))
     ]
@@ -186,6 +185,23 @@ def tree_rows(session: Session, user_only: bool = False) -> list[tuple[str, str]
 def tree_lines(session: Session, user_only: bool = False) -> list[str]:
     """只要文本行（测试与纯文本展示用）。"""
     return [text for _, text in tree_rows(session, user_only=user_only)]
+
+
+def current_key(session: Session, user_only: bool = False) -> str:
+    """浮层打开时要居中的那一行的 key（必须与 tree_rows 的 key 对齐）。
+
+    普通模式就是当前 leaf，空起点用 "0"。user-only 树里没有 assistant 行，
+    而 `/tree` 的 leaf 经常是 assistant，所以从活动分支末尾往回找最近的一条
+    user 消息；连一条都没有就回到空起点。
+    """
+    if not user_only:
+        return str(session.leaf) if session.leaf is not None else "0"
+    for entry in reversed(session.path_entries()):
+        if entry.get("type") != "message":
+            continue
+        if (entry.get("message") or {}).get("role") == "user":
+            return str(entry["id"])
+    return "0"
 
 
 def tree_title(session: Session, user_only: bool = False) -> str:
@@ -316,6 +332,7 @@ def handle_tree(session: Session, arg: str) -> str | None | object:
             TREE_PROMPT,
             {"u": TOGGLE_USER_ONLY},
             hint=TREE_HINT,
+            initial_key=current_key(session, user_only),
         )
         if choice is None:
             return NO_BRANCH

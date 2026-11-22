@@ -157,6 +157,41 @@ class EditSessionTests(unittest.TestCase):
         self.assertTrue(edit.is_blank(" \n\t"))
 
 
+class EditPickerTests(unittest.TestCase):
+    def test_picker_opens_on_the_current_leaf(self) -> None:
+        header = Session.create("P", model_preset="test.json", thinking=True).header
+        entries = [
+            {
+                "type": "message", "id": "1", "parentId": None,
+                "message": {"role": "user", "content": "问"},
+            },
+            {
+                "type": "message", "id": "2", "parentId": "1",
+                "message": {"role": "assistant", "content": "答"},
+            },
+        ]
+        session = Session(header, entries)
+        session.leaf = "2"
+
+        class FakeUI:
+            initial_key = None
+
+            def choose(
+                self, title, rows, prompt, extra_keys=None, hint=None, initial_key=None
+            ):
+                self.initial_key = initial_key
+                return None
+
+        fake = FakeUI()
+        previous = ui.current()
+        ui.set_current(fake)
+        try:
+            self.assertIsNone(edit.choose_target(session, ""))
+        finally:
+            ui.set_current(previous)
+        self.assertEqual(fake.initial_key, "2")
+
+
 class EditModeUiTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()

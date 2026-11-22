@@ -8,6 +8,9 @@
 `TuiUI.choose()` 用一个嵌套小循环实现（见 adapter.py）。这样 `tree.py` / `sessions.py`
 里那句 `ui.choose(...)` 依旧是同步调用，调用方一行都不用改。
 
+打开时可以用 `initial_key` 指定选中行：首次渲染会把它尽量垂直居中（靠近首尾时由
+滚动范围自然贴边），`/tree` 与 `/edit` 用它对准当前 leaf。
+
 键位：↑↓ 移动、PgUp/PgDn 翻页、Home/End 首尾、Enter 确认、Esc 关闭；
 额外键由调用方通过 `extra_keys` 注入（`/tree` 用 `u` 切换 user-only）。
 """
@@ -34,6 +37,7 @@ class Panel:
         prompt: str,
         extra_keys: dict[str, str] | None = None,
         hint: str | None = None,
+        initial_key: str | None = None,
     ) -> None:
         self.title = title
         self.rows = list(rows)
@@ -44,6 +48,14 @@ class Panel:
         self.hint = hint
         self.selected = 0
         self.scroll = 0
+        # 首次渲染时把 initial_key 那行尽量垂直居中（只做一次：之后滚动跟着按键走）
+        self._center_pending = False
+        if initial_key is not None:
+            for index, (key, _text) in enumerate(self.rows):
+                if key == initial_key:
+                    self.selected = index
+                    self._center_pending = True
+                    break
         self.result: str | None = None
         self.cancelled = False
 
@@ -108,6 +120,10 @@ class Panel:
         panel_width, panel_height = self.size(width, height)
         inner = panel_width - 2
         visible = max(1, panel_height - 4)
+        # 打开时先居中（靠边的由下面的 clamp 自然贴顶/贴底），之后只保证选中行可见
+        if self._center_pending:
+            self.scroll = self.selected - (visible - 1) // 2
+            self._center_pending = False
         # 让选中行留在可视范围内
         if self.selected < self.scroll:
             self.scroll = self.selected

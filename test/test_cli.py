@@ -24,7 +24,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import main as entry  # noqa: E402  仓库根的入口模块
-from chatcli import api, config, export, presets, sessions, transcript, tree  # noqa: E402
+from chatcli import api, config, console, export, presets, sessions, transcript, tree, ui  # noqa: E402
 from chatcli.commands import HELP_TEXT  # noqa: E402
 from chatcli.turn import begin_turn  # noqa: E402
 
@@ -275,6 +275,29 @@ class SessionPersistenceTests(ChatTestBase):
         self.assertIsNotNone(picked)
         self.assertEqual(picked.path.resolve(), second.resolve())
 
+    def test_picker_colors_the_current_session_like_the_title(self) -> None:
+        """当前会话不再缀“←当前”，改为整行用标题同色（CYAN）标出。"""
+        self.run_cli(["甲问题", "/exit"])
+        first = self.only_session()
+        self.run_cli(["乙问题", "/exit"])
+        current = sessions.load_session(first)
+
+        def always_color(text: str, color: str) -> str:
+            return f"{color}{text}{console.RESET}"
+
+        out = io.StringIO()
+        with mock.patch.object(console, "colorize", side_effect=always_color):
+            with mock.patch("builtins.input", lambda prompt="": ""):
+                with redirect_stdout(out):
+                    self.assertIsNone(sessions.pick_session(current))
+        listing = out.getvalue()
+
+        self.assertNotIn("←当前", listing)
+        current_line = next(line for line in listing.splitlines() if "甲问题" in line)
+        other_line = next(line for line in listing.splitlines() if "乙问题" in line)
+        self.assertIn(console.CYAN, current_line)
+        self.assertNotIn(console.CYAN, other_line)
+
     def test_picker_separates_context_and_cumulative_tokens(self) -> None:
         """picker 的两个 token 口径：上下文只算当前分支最近一次请求，累计数全文件。
 
@@ -515,16 +538,16 @@ class TreeRenderingTests(ChatTestBase):
             )
         )
         self.assertEqual(len(lines), 1)
-        self.assertTrue(lines[0].startswith("● [0] 空起点"))
-        self.assertTrue(lines[0].endswith("← 当前"))
+        self.assertTrue(lines[0].startswith("◉ [0] 空起点"))
+        self.assertNotIn("← 当前", lines[0])
 
     def test_chain_stays_flush_left(self) -> None:
         self.run_cli(["第一句", "追问", "/exit"])
         lines = self.lines()
         self.assertTrue(lines[0].startswith("○ [0] 空起点"))
         body = lines[1:]
-        # 单链上的节点全在活动分支上，所以都是 ●，但都不带缩进
-        self.assertEqual([line[:1] for line in body], ["●", "●", "●", "●"])
+        # 活动分支上是 ●，只有当前节点（leaf）是 ◉；单链都不带缩进
+        self.assertEqual([line[:1] for line in body], ["●", "●", "●", "◉"])
         for line in body:
             for glyph in ("├", "└", "│"):
                 self.assertNotIn(glyph, line)
@@ -536,8 +559,8 @@ class TreeRenderingTests(ChatTestBase):
         self.assertTrue(lines[3].startswith("├─ ○ [3]"))
         self.assertTrue(lines[4].startswith("│  ○ [4]"))  # 未结束分支的后代带竖线
         self.assertTrue(lines[5].startswith("└─ ● [6]"))
-        self.assertTrue(lines[6].startswith("   ● [7]"))
-        self.assertTrue(lines[6].endswith("← 当前"))
+        self.assertTrue(lines[6].startswith("   ◉ [7]"))
+        self.assertNotIn("← 当前", lines[6])
 
     def test_multiple_roots_are_siblings_of_the_empty_start(self) -> None:
         self.run_cli(["第一句", "/tree", "0", "另一个根", "/exit"])
@@ -545,7 +568,7 @@ class TreeRenderingTests(ChatTestBase):
         self.assertTrue(lines[1].startswith("├─ ○ [1]"))
         self.assertTrue(lines[2].startswith("│  ○ [2]"))
         self.assertTrue(lines[3].startswith("└─ ● [4]"))
-        self.assertTrue(lines[4].startswith("   ● [5]"))
+        self.assertTrue(lines[4].startswith("   ◉ [5]"))
         self.assertEqual(len(lines), 5)  # 多根之间不再插空行
 
     def test_user_only_tree_folds_but_keeps_layout(self) -> None:
@@ -555,6 +578,47 @@ class TreeRenderingTests(ChatTestBase):
         self.assertTrue(lines[2].startswith("├─ ○ [3]"))
         self.assertTrue(lines[3].startswith("└─ ● [6]"))
         self.assertEqual(len(lines), 4)
+
+    def test_current_key_tracks_the_leaf(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        session = sessions.load_session(self.only_session())
+        self.assertEqual(tree.current_key(session), session.leaf)
+        # user-only 树里没有 assistant 行：取活动分支上最近的 user
+        self.assertEqual(tree.current_key(session, user_only=True), "1")
+
+        session.preview_leaf(None)   # 空起点的内存预览
+        self.assertEqual(tree.current_key(session), "0")
+        self.assertEqual(tree.current_key(session, user_only=True), "0")
+
+    def test_panel_opens_on_the_current_node(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        session = sessions.load_session(self.only_session())
+
+        class FakeUI:
+            def __init__(self) -> None:
+                self.initial_key = None
+
+            def choose(self, title, rows, prompt, extra_keys=None, hint=None, initial_key=None):
+                self.initial_key = initial_key
+                return None
+
+        fake = FakeUI()
+        previous = ui.current()
+        ui.set_current(fake)
+        try:
+            tree.handle_tree(session, "")
+        finally:
+            ui.set_current(previous)
+        self.assertEqual(fake.initial_key, session.leaf)
+
+        # u 切到 user-only 后重开浮层，同样对准最近一条 user
+        fake.initial_key = None
+        ui.set_current(fake)
+        try:
+            tree.handle_tree(session, "u")
+        finally:
+            ui.set_current(previous)
+        self.assertEqual(fake.initial_key, "1")
 
 
 class HistoryReplayTests(ChatTestBase):

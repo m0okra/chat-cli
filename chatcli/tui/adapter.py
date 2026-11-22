@@ -452,6 +452,7 @@ class TuiUI:
         prompt: str,
         extra_keys: dict[str, str] | None = None,
         hint: str | None = None,
+        initial_key: str | None = None,
     ) -> str | None:
         """阻塞式浮层选择。
 
@@ -460,7 +461,7 @@ class TuiUI:
         自己渲染，退出时把控制权还给外层的 `run()`。这样 `tree.py` / `sessions.py`
         里那句 `ui.choose(...)` 依旧是同步调用，一行都不用改。
         """
-        panel = Panel(str(title), list(rows), prompt, extra_keys, hint)
+        panel = Panel(str(title), list(rows), prompt, extra_keys, hint, initial_key)
         with self.lock:
             self._panel = panel
         self.app.panel = panel

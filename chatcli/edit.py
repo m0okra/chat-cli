@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 from . import console, ui
 from .sessions import Session, SessionError, node_label
-from .tree import tree_rows
+from .tree import current_key, tree_rows
 
 EDIT_TITLE = "编辑消息"
 EDIT_PROMPT = "选择要编辑的消息，回车取消 > "
@@ -156,7 +156,13 @@ def choose_target(session: Session, arg: str) -> dict | None:
         f"{EDIT_TITLE} · 当前 {node_label(session.leaf)}", console.CYAN
     )
     while True:
-        choice = ui.current().choose(title, tree_rows(session), EDIT_PROMPT, hint=EDIT_HINT)
+        choice = ui.current().choose(
+            title,
+            tree_rows(session),
+            EDIT_PROMPT,
+            hint=EDIT_HINT,
+            initial_key=current_key(session),
+        )
         if choice is None:
             return None
         entry = session.by_id.get(choice)

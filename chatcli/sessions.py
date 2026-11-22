@@ -723,17 +723,17 @@ def pick_session(current: Session | None = None) -> Session | None:
     )
     rows: list[tuple[str, str]] = []
     for index, meta in enumerate(metas, 1):
-        marker = "  ←当前" if current is not None and current.path == meta["path"] else ""
         preview = console.truncate_display(meta["first_user"] or "(无用户消息)", 36)
-        rows.append(
-            (
-                str(index),
-                f"  {index:>2}  {meta['mtime'].strftime('%Y-%m-%d %H:%M')}  "
-                f"{meta['messages']:>3} 条  "
-                f"上下文 {meta['context_tokens']:>6} token  "
-                f"累计 {meta['total_tokens']:>7} token  {preview}{marker}",
-            )
+        text = (
+            f"  {index:>2}  {meta['mtime'].strftime('%Y-%m-%d %H:%M')}  "
+            f"{meta['messages']:>3} 条  "
+            f"上下文 {meta['context_tokens']:>6} token  "
+            f"累计 {meta['total_tokens']:>7} token  {preview}"
         )
+        if current is not None and current.path == meta["path"]:
+            # 当前会话用标题同色标出：行尾“←当前”在长列表里太容易被忽略
+            text = console.colorize(text, console.CYAN)
+        rows.append((str(index), text))
 
     choice = ui.current().choose(
         title, rows, "选择会话编号（回车取消）> ", hint="选择一个要切换的会话"
