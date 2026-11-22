@@ -61,7 +61,7 @@ def build_tree(session: Session, user_only: bool = False):
 
 def _format_node(session: Session, entry: dict, active: set[str]) -> str:
     if entry.get("type") == "error":
-        mark = "⚠"
+        mark = "!"
         tag = "error"
         text = entry.get("message") or ""
         suffix = ""
@@ -78,8 +78,8 @@ def _format_node(session: Session, entry: dict, active: set[str]) -> str:
             suffix = ""
             color = console.CYAN if entry["id"] in active else console.DIM
         elif status == "interrupted":
-            mark = "⏸"
-            tag = "assistant⏸"
+            mark = "◌"
+            tag = "assistant"
             text = content or "(无内容)"
             suffix = f" · {len(content)} 字"
             color = console.YELLOW
