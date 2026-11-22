@@ -870,6 +870,256 @@ class CloneCommandTests(ChatTestBase):
         self.assertIn("不接受参数", out)
 
 
+class SetPromptCommandTests(ChatTestBase):
+    """`/set-prompt`：整份复制会话，只换系统提示词（外加 id/时间戳）。"""
+
+    def prompt(self, text: str = "NEW PROMPT", name: str = "new.md") -> Path:
+        path = self.prompt_file.parent / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def forked(self, source: Path) -> Path:
+        others = [path for path in self.session_files() if path != source]
+        self.assertEqual(len(others), 1, others)
+        return others[0]
+
+    def test_copies_the_whole_tree_including_abandoned_branches(self) -> None:
+        # 1,2 = 第一句；3 = /think off 的 setting；4 = /tree 2 的 leaf；
+        # 5,6 = 第二句（切走后成为弃用分支）；7 = 再切回 2；8,9 = 第三句
+        self.run_cli([
+            "第一句", "/think off", "/tree", "2", "第二句", "/tree", "2",
+            "第三句", "/exit",
+        ])
+        source = self.only_session()
+        source_objects = self.objects(source)
+        new = self.prompt()
+
+        code, out = self.run_cli([f"/set-prompt {new}", "/exit"], argv=["--continue"])
+        self.assertEqual(code, 0)
+        forked = self.forked(source)
+
+        # 除 header 一行外整份记录原样复制：弃用分支、leaf、setting 一个不少
+        self.assertEqual(self.objects(forked)[1:], source_objects[1:])
+        self.assertIn("第二句", forked.read_text(encoding="utf-8"))
+        self.assertEqual(
+            [obj["id"] for obj in self.objects(forked)[1:]],
+            [obj["id"] for obj in source_objects[1:]],
+        )
+        self.assertIn("[已更换提示词]", out)
+
+    def test_header_only_changes_identity_prompt_and_source(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        source = self.only_session()
+        source_header = self.objects(source)[0]
+        new = self.prompt()
+
+        self.run_cli([f"/set-prompt {new}", "/exit"], argv=["--continue"])
+        header = self.objects(self.forked(source))[0]
+
+        self.assertEqual(header["system_prompt"], "NEW PROMPT")
+        self.assertEqual(
+            header["system_prompt_sha256"], hashlib.sha256(b"NEW PROMPT").hexdigest()
+        )
+        self.assertEqual(header["system_prompt_chars"], len("NEW PROMPT"))
+        self.assertEqual(header["parent_session"], source_header["id"])
+        self.assertNotEqual(header["id"], source_header["id"])
+        self.assertGreaterEqual(
+            sessions.parse_dt(header["timestamp"]),
+            sessions.parse_dt(source_header["timestamp"]),
+        )
+
+        changed = {
+            "id", "timestamp", "system_prompt", "system_prompt_sha256",
+            "system_prompt_chars", "parent_session",
+        }
+        self.assertEqual(
+            {key: value for key, value in header.items() if key not in changed},
+            {key: value for key, value in source_header.items() if key not in changed},
+        )
+        self.assertEqual(
+            sessions.load_session(self.forked(source)).next_seq,
+            sessions.load_session(source).next_seq,
+        )
+
+    def test_switches_to_the_copy_and_leaves_the_source_untouched(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        source = self.only_session()
+        before = source.read_bytes()
+        new = self.prompt()
+
+        code, out = self.run_cli(
+            [f"/set-prompt {new}", "/session", "/exit"], argv=["--continue"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(source.read_bytes(), before)
+        forked = self.forked(source)
+        self.assertEqual(
+            [m["message"]["content"] for m in self.messages(forked)],
+            ["第一句", "回答内容"],
+        )
+        forked_id = self.objects(forked)[0]["id"]
+        source_id = self.objects(source)[0]["id"]
+        self.assertIn(f"-s {forked_id}", out)
+        self.assertIn(f"来自    {source_id}", out)
+
+    def test_next_turn_uses_the_new_prompt_and_writes_the_new_file(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        source = self.only_session()
+        new = self.prompt()
+
+        self.run_cli([f"/set-prompt {new}", "第二句", "/exit"], argv=["--continue"])
+        forked = self.forked(source)
+
+        self.assertEqual(
+            self.requests[-1][0], {"role": "system", "content": "NEW PROMPT"}
+        )
+        self.assertEqual(
+            [m["message"]["content"] for m in self.messages(source)],
+            ["第一句", "回答内容"],
+        )
+        self.assertEqual(
+            [m["message"]["content"] for m in self.messages(forked)],
+            ["第一句", "回答内容", "第二句", "回答内容"],
+        )
+        self.assertEqual(config.SYSTEM_PROMPT_FILE, new.resolve())
+
+    def test_unchanged_prompt_creates_nothing_but_points_config_at_the_file(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        source = self.only_session()
+        same = self.prompt("TEST SYSTEM PROMPT", "same.md")
+
+        code, out = self.run_cli(
+            [f"/set-prompt {same}", "/session", "/exit"], argv=["--continue"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(self.session_files(), [source])
+        self.assertIn("提示词未改变", out)
+        self.assertIn("未创建新会话", out)
+        self.assertEqual(config.SYSTEM_PROMPT_FILE, same.resolve())
+        self.assertIn("与当前 same.md 一致", out)
+
+    def test_missing_or_empty_file_changes_nothing(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        source = self.only_session()
+        missing = self.prompt_file.parent / "not-there.md"
+        empty = self.prompt("   \n", "empty.md")
+
+        for bad in (missing, empty):
+            code, out = self.run_cli(
+                [f"/set-prompt {bad}", "第二句", "/exit"], argv=["--continue"]
+            )
+            self.assertEqual(code, 0)
+            self.assertIn("无法更换", out)
+            self.assertEqual(self.session_files(), [source])
+            self.assertEqual(config.SYSTEM_PROMPT_FILE, self.prompt_file)
+        # 两次失败都没有拦住后续对话：消息仍然写回原会话
+        self.assertEqual(len(self.messages(source)), 6)
+
+    def test_relative_path_resolves_against_cwd(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        source = self.only_session()
+        relative = self.prompt("REL PROMPT", "relative.md")
+        old_cwd = os.getcwd()
+        os.chdir(relative.parent)
+        self.addCleanup(os.chdir, old_cwd)
+
+        self.run_cli(["/set-prompt relative.md", "/exit"], argv=["--continue"])
+
+        self.assertEqual(config.SYSTEM_PROMPT_FILE, relative.resolve())
+        self.assertEqual(
+            self.objects(self.forked(source))[0]["system_prompt"], "REL PROMPT"
+        )
+
+    def test_unsaved_session_stays_unsaved(self) -> None:
+        new = self.prompt()
+
+        code, out = self.run_cli([f"/set-prompt {new}", "/system", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.session_files(), [])
+        self.assertIn("[已更换提示词]", out)
+        self.assertIn("尚未保存", out)
+        self.assertIn("NEW PROMPT", out)
+        self.assertNotIn("继续本会话", out)
+
+    def test_without_argument_prints_usage(self) -> None:
+        code, out = self.run_cli(["/set-prompt", "/session", "/exit"])
+        self.assertEqual(code, 0)
+        self.assertIn("[用法] /set-prompt", out)
+        self.assertIn("与当前 prompt.md 一致", out)
+        self.assertEqual(self.session_files(), [])
+
+
+class CloneWithPromptTests(ChatTestBase):
+    """`Session.clone_with_prompt` 的细节：预览 leaf、运行时状态、未落盘会话。"""
+
+    def memory_session(self) -> sessions.Session:
+        session = sessions.Session.create(
+            "OLD PROMPT", model_preset="deepseek.json", thinking=True
+        )
+        session.append_message("user", "问")
+        session.append_message("assistant", "答")
+        return session
+
+    def test_preview_leaf_is_persisted_into_the_copy(self) -> None:
+        session = self.memory_session()
+        session.preview_leaf(None)   # /tree 选中 user 后才有的内存预览，未写盘
+
+        clone = sessions.Session.clone_with_prompt(
+            session,
+            system_prompt="NEW PROMPT",
+            model_preset="deepseek.json",
+            thinking=True,
+        )
+
+        self.assertIsNotNone(clone.path)
+        last = self.objects(clone.path)[-1]
+        self.assertEqual(last["type"], "leaf")
+        self.assertIsNone(last["targetId"])
+        self.assertIsNone(sessions.load_session(clone.path).leaf)
+        # 源会话只是内存预览：文件里不能多出记录，内存 leaf 也不受影响
+        self.assertIsNone(session.leaf)
+        self.assertEqual(
+            [obj["type"] for obj in self.objects(session.path)],
+            ["session", "message", "message"],
+        )
+
+    def test_runtime_state_difference_is_appended_as_setting(self) -> None:
+        session = self.memory_session()
+
+        clone = sessions.Session.clone_with_prompt(
+            session,
+            system_prompt="NEW PROMPT",
+            model_preset="other.json",
+            thinking=False,
+        )
+
+        setting = self.settings(clone.path)[-1]
+        self.assertEqual(setting["model_preset"], "other.json")
+        self.assertFalse(setting["thinking"])
+        reloaded = sessions.load_session(clone.path)
+        self.assertEqual(reloaded.model_preset, "other.json")
+        self.assertFalse(reloaded.thinking)
+        self.assertEqual(
+            [obj["type"] for obj in self.objects(clone.path)],
+            ["session", "message", "message", "setting"],
+        )
+
+    def test_unsaved_session_keeps_the_runtime_state_in_the_header(self) -> None:
+        session = sessions.Session.create(
+            "OLD", model_preset="deepseek.json", thinking=True
+        )
+
+        clone = sessions.Session.clone_with_prompt(
+            session, system_prompt="NEW", model_preset="other.json", thinking=False
+        )
+
+        self.assertIsNone(clone.path)
+        self.assertEqual(self.session_files(), [])
+        self.assertEqual(clone.system_prompt, "NEW")
+        self.assertEqual(clone.header["model_preset"], "other.json")
+        self.assertFalse(clone.header["thinking"])
+
+
 class ExportCommandTests(ChatTestBase):
     """`/export`：把当前分支的 user/assistant 正文导出成 exports/<会话主干>.md。"""
 
@@ -1457,9 +1707,9 @@ class EntryPointTests(unittest.TestCase):
 
     def test_help_text_lists_every_command(self) -> None:
         for cmd in [
-            "/exit", "/tree", "/edit", "/new", "/clone", "/resume", "/session",
-            "/system", "/params", "/preset", "/think", "/export", "/help",
-            "/show-reasoning",
+            "/exit", "/tree", "/edit", "/new", "/clone", "/set-prompt", "/resume",
+            "/session", "/system", "/params", "/preset", "/think", "/export",
+            "/help", "/show-reasoning",
         ]:
             self.assertIn(cmd, HELP_TEXT)
 

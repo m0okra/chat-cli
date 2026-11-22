@@ -7,7 +7,7 @@
   `/preset` 切换、TUI 下 Ctrl+P 轮换。`presets/` 为空时自动生成一份 `default.json`
   （恢复会话时改用会话里记录的文件名）然后退出，等用户填 api_key / base_url。
 - 系统提示词默认来自同目录 prompt.md（可用 -p/--prompt-file 换成别的文件）；新会话把它
-  存档进会话文件，继续会话时从存档重放
+  存档进会话文件，继续会话时从存档重放；会话内 `/set-prompt` 换掉存档、整份复制成新会话
 - 思考开关是**会话级运行时状态**：切 preset 时按文件里的 enabled 重置，`/think` 改它，
   随会话存档并在 resume 时恢复
 - 思考内容的**显示**是进程级开关：`--hide-reasoning` 定初值，`/show-reasoning on|off`
@@ -21,8 +21,8 @@
 - 界面：终端是 TTY 时进全屏（自持视口、滚动条、鼠标选区、右键粘贴）；非 TTY 或 --plain
   自动降级为逐行打印的行模式（也是全部单元测试走的路）
 - /export 把当前分支的对话（正文，不含思考）导出成 exports/<会话文件主干>.md
-- 命令：/exit /tree /edit /export /new /clone /resume /session /system /params /preset
-  /think /show-reasoning /help
+- 命令：/exit /tree /edit /export /new /clone /set-prompt /resume /session /system /params
+  /preset /think /show-reasoning /help
 - 退出（/exit、Ctrl+C、EOF）时提示 `-s <id>`，方便下次继续本会话（未落盘则不打）
 """
 

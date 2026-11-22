@@ -14,7 +14,7 @@ from .sessions import Session, sha256
 
 def prompt_status(session: Session) -> str:
     prompt_file = config.SYSTEM_PROMPT_FILE
-    name = prompt_file.name  # -p 可能换成别的文件，文案跟着当前文件走
+    name = prompt_file.name  # -p / /set-prompt 可能换成别的文件，文案跟着当前文件走
     try:
         if not prompt_file.is_file():
             return f"{name} 不存在（使用存档版本）"

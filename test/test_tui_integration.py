@@ -201,6 +201,37 @@ class RunTuiIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(self.session_messages(path_a), ["A 问", "A 问 的旧回答"])
 
+    def test_set_prompt_switches_prompt_and_session_for_next_turn(self) -> None:
+        """回归：/set-prompt 后主循环闭包还拿着旧会话，下一轮会写回旧文件。"""
+        alt = config.SYSTEM_PROMPT_FILE.parent / "alt.md"
+        alt.write_text("PROMPT B", encoding="utf-8")
+        state = ChatState(new_session("PROMPT A"))
+
+        requests: list[list[dict]] = []
+
+        def recording_stream(messages):
+            requests.append([dict(message) for message in messages])
+            yield "content", "新回答"
+            yield "finish", "stop"
+
+        api.stream_chat = recording_stream
+        script = [[Key(char)] for char in f"/set-prompt {alt}"] + [[Key("\r")]]
+        script += [[Key(char)] for char in "新问题"] + [[Key("\r")]]
+        script += [[] for _ in range(120)]
+        self.reader.script = script
+
+        with self._patch():
+            entry.run_tui(state)
+
+        self.assertIsNotNone(state.session.path)
+        self.assertEqual(requests[-1][0], {"role": "system", "content": "PROMPT B"})
+        self.assertEqual(
+            [message["content"] for message in requests[-1][1:]], ["新问题"]
+        )
+        self.assertEqual(
+            self.session_messages(state.session.path), ["新问题", "新回答"]
+        )
+
     def test_ctrl_p_rotates_preset_and_persists_on_next_turn(self) -> None:
         payload = presets.default_payload(api_key="k2", base_url="https://gw2.example/v1")
         payload["model"] = "second-model"

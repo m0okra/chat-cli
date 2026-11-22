@@ -1343,6 +1343,38 @@ class ScrollAndDockTests(unittest.TestCase):
         tui.app.render_frame()
         self.assertNotIn("旧会话的内容", "\n".join(term.screen_lines()))
 
+    def test_set_prompt_keeps_transcript(self) -> None:
+        """`/set-prompt` 只追加 notice：整棵会话被复制，屏幕上的历史仍然有效。"""
+        from unittest import mock
+
+        from chatcli import ui as ui_module
+        from chatcli.commands import ChatState, dispatch
+        from chatcli.sessions import Session
+
+        old_prompt_file = config.SYSTEM_PROMPT_FILE
+        self.addCleanup(setattr, config, "SYSTEM_PROMPT_FILE", old_prompt_file)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        new_prompt = Path(tmp.name) / "new-prompt.md"
+        new_prompt.write_text("新的提示词", encoding="utf-8")
+
+        tui, term = self.make(width=60, height=14)
+        tui.block("旧会话的内容")
+        tui.app.render_frame()
+        state = ChatState(Session.create("提示词", model_preset="test.json", thinking=True))
+        previous = ui_module.current()
+        ui_module.set_current(tui)
+        try:
+            with mock.patch.object(ui_module, "_current", tui):
+                dispatch(state, "/set-prompt", str(new_prompt))
+        finally:
+            ui_module.set_current(previous)
+        tui.app.render_frame()
+        screen = "\n".join(term.screen_lines())
+        self.assertIn("旧会话的内容", screen)
+        self.assertIn("[已更换提示词]", screen)
+        self.assertEqual(state.session.system_prompt, "新的提示词")
+
 
 class TreeUserPreviewTests(unittest.TestCase):
     """选中 user：界面预览到它的父节点，原文进输入区，且不写 leaf 记录。"""

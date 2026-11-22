@@ -18,9 +18,10 @@ v1 的会话（在每个 assistant 消息里存 sampling/model/provider 快照�
 
 `config.SESSIONS_DIR` / `config.SESSION_VERSION` 一律按属性访问，别拷贝成局部名。
 
-写盘只有两个入口：逐条 `append_*` / `set_leaf`，和 `fork_with_edit()`（`/edit` 用）。
-后者也是一次纯 append：编辑后的新节点 + 整棵后代子树的副本 + 一条 leaf 记录，
-旧记录一个字节都不动。
+写盘只有三个入口：逐条 `append_*` / `set_leaf`，`fork_with_edit()`（`/edit` 用），
+以及整份落盘的克隆（`clone_branch()` / `clone_with_prompt()`）。后者也是一次写文件，
+不碰源会话。`fork_with_edit()` 是一次纯 append：编辑后的新节点 + 整棵后代子树的副本 +
+一条 leaf 记录，旧记录一个字节都不动。
 """
 
 from __future__ import annotations
@@ -72,6 +73,22 @@ def node_label(node_id: str | None) -> str:
 def _entry_seq(entry: dict) -> int:
     entry_id = str(entry.get("id", ""))
     return int(entry_id) if entry_id.isdigit() else 0
+
+
+def _derive_leaf(entries: list[dict]) -> str | None:
+    """按追加顺序推导当前 leaf（与 load_session 同口径）。
+
+    message 会把 leaf 移到自己身上（追加消息即新分支末端），leaf 记录则显式指定。
+    克隆整份会话时用它和 source.leaf 对账：`/tree` 选中 user 后的 leaf 只是内存
+    预览，文件里没有对应记录，差额需要补一条 leaf 记录才能重放出来。
+    """
+    leaf: str | None = None
+    for entry in entries:
+        if entry.get("type") == "leaf":
+            leaf = entry.get("targetId")
+        elif entry.get("type") == "message":
+            leaf = entry["id"]
+    return leaf
 
 
 # ---------------------------------------------------------------- Session
@@ -156,6 +173,61 @@ class Session:
         clone = cls(header, copy.deepcopy(path_entries))
         clone.leaf = clone.entries[-1]["id"]
         clone._persist_all()
+        return clone
+
+    @classmethod
+    def clone_with_prompt(
+        cls,
+        source: "Session",
+        *,
+        system_prompt: str,
+        model_preset: str,
+        thinking: bool,
+    ) -> "Session":
+        """整份复制 source，只换会话 id、时间戳与系统提示词（`/set-prompt`）。
+
+        与 `clone_branch()` 的“只复制活动分支”不同，这里把**整棵树**原样带过去：
+        所有 message/error/leaf/setting 记录、全部弃用分支、消息 id 都不动，所以
+        副本的 `/tree` 编号与分支数跟原会话完全一致，重载后 `next_seq` 也接着走。
+        弃用分支本来就在 entries 里，因此天然被一起复制；源文件一个字节不改。
+
+        leaf 按记录推导后与 `source.leaf` 对齐：`/tree` 选中 user 时 leaf 只是内存
+        里的预览（文件中没有对应 leaf 记录），只复制记录会让重载后的分支跳回旧位置，
+        所以差额会补一条 leaf 记录写进**新**文件。
+
+        preset / 思考开关先取 source 的生效值（它可能来自 setting 记录）；与调用方
+        传入的运行时值不一致时追加一条 setting——用户眼前的状态才是新会话要用的
+        状态。空会话尚未落盘时直接改 header 初值，不为一条 setting 提前建文件。
+
+        header 的 parent_session 记源会话 id，不记路径（`-s <前缀>` 按 id 找会话）。
+        """
+        header = copy.deepcopy(source.header)
+        header.update(
+            {
+                "type": "session",
+                "version": config.SESSION_VERSION,
+                "id": uuid.uuid4().hex[:8],
+                "timestamp": now_iso(),
+                "system_prompt": system_prompt,
+                "system_prompt_sha256": sha256(system_prompt),
+                "system_prompt_chars": len(system_prompt),
+                "parent_session": source.id,
+            }
+        )
+        clone = cls(header, copy.deepcopy(source.entries))
+        clone.model_preset = source.model_preset
+        clone.thinking = source.thinking
+        clone.leaf = _derive_leaf(clone.entries)
+        # 空会话不建文件：没有可保存的内容，等第一条消息再落盘
+        if source.path is not None or clone.entries:
+            clone._persist_all()
+            if source.leaf != clone.leaf:
+                clone.set_leaf(source.leaf)
+        if (clone.model_preset, clone.thinking) != (model_preset, thinking):
+            if clone.path is None:
+                clone.set_header_state(model_preset, thinking)
+            else:
+                clone.append_setting(model_preset, thinking)
         return clone
 
     # -- 写入 ----------------------------------------------------------
@@ -505,12 +577,7 @@ def load_session(path: Path) -> Session:
 
     session = Session(header, entries, path)
 
-    leaf: str | None = None
-    for entry in entries:
-        if entry.get("type") == "leaf":
-            leaf = entry.get("targetId")
-        elif entry.get("type") == "message":
-            leaf = entry["id"]  # 追加消息时 leaf 总是指向最新的消息
+    leaf = _derive_leaf(entries)
     if leaf is not None and leaf not in session.by_id:
         print(
             console.colorize(f"[警告] {path.name} 的 leaf 指向不存在的节点 {leaf}，已回到空起点", console.YELLOW),

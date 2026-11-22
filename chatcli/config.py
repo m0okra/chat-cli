@@ -75,9 +75,9 @@ def set_show_reasoning(enabled: bool) -> None:
 
 
 def set_system_prompt_file(path: str | Path) -> Path:
-    """换掉本进程使用的系统提示词文件（-p/--prompt-file）。
+    """换掉本进程使用的系统提示词文件（`-p/--prompt-file` 与 `/set-prompt`）。
 
-    只改常量、不读文件：读取与校验仍归 load_system_prompt()，这样 /new 与
+    只改常量、不读文件：读取与校验仍归 read_system_prompt_file()，这样 /new 与
     prompt_status() 都会自动跟着新路径走。路径按当前工作目录解析并展开 `~`。
     """
     global SYSTEM_PROMPT_FILE
@@ -85,10 +85,23 @@ def set_system_prompt_file(path: str | Path) -> Path:
     return SYSTEM_PROMPT_FILE
 
 
-def load_system_prompt() -> str:
-    if not SYSTEM_PROMPT_FILE.is_file():
-        raise SystemExit(f"找不到系统提示词文件：{SYSTEM_PROMPT_FILE}")
-    text = SYSTEM_PROMPT_FILE.read_text(encoding="utf-8").strip()
+def read_system_prompt_file(path: str | Path) -> str:
+    """读取并校验一份提示词文件（`-p` 与 `/set-prompt` 共用同一套报错文案）。
+
+    返回的是已 strip 的正文——会话 header 存的也是这个版本，所以 `/set-prompt`
+    可以直接拿它和存档比对“提示词有没有变”。
+    """
+    target = Path(path).expanduser().resolve()
+    if not target.is_file():
+        raise SystemExit(f"找不到系统提示词文件：{target}")
+    try:
+        text = target.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise SystemExit(f"读取系统提示词文件失败：{target}：{exc}") from exc
     if not text:
-        raise SystemExit(f"系统提示词文件是空的：{SYSTEM_PROMPT_FILE}")
+        raise SystemExit(f"系统提示词文件是空的：{target}")
     return text
+
+
+def load_system_prompt() -> str:
+    return read_system_prompt_file(SYSTEM_PROMPT_FILE)
