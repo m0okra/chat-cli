@@ -70,6 +70,47 @@ class TranscriptTests(unittest.TestCase):
         # 不插空行：思考与回答是同一次输入的两个产物，隔开就像两段话了
         self.assertIn("[回答] 答案", lines[1])
 
+    def test_nothing_rendered_while_waiting_for_the_first_chunk(self) -> None:
+        """任务刚下、第一个 chunk 还没到时不挂 `[回答] ▍`：它会在开思考的一瞬间闪一下。"""
+        entry = MessageEntry("assistant")
+        self.assertEqual(entry.render(40), [])
+        # 整轮没正文（报错/空回答）：也不该在屏幕上留一行空的 `[回答] `
+        entry.finish()
+        self.assertEqual(entry.render(40), [])
+
+    def test_no_empty_answer_line_while_only_thinking(self) -> None:
+        """思考阶段不该在 `[思考] …` 下面挂一行空的 `[回答] ▍`（与行模式对齐）。"""
+        entry = MessageEntry("assistant")
+        entry.append("想一下", reasoning=True)
+        lines = entry.render(40)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("[思考] 想一下", lines[0])
+        self.assertNotIn("[回答]", lines[0])
+        # 第一个正文 chunk 到货，`[回答] …▍` 才出现在思考块下面
+        entry.append("答")
+        lines = entry.render(40)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertIn("[回答] 答▍", lines[1])
+        entry.finish()
+        self.assertIn("[回答] 答", entry.render(40)[1])
+
+    def test_hidden_reasoning_renders_nothing_until_content(self) -> None:
+        """隐藏思考时连 `[回答] ▍` 也不留；存活信号看输入框上边框的转圈。"""
+        entry = MessageEntry("assistant")
+        entry.append("想一下", reasoning=True)
+        with mock.patch.object(config, "SHOW_REASONING", False):
+            self.assertEqual(entry.render(40), [])
+        entry.append("答")
+        with mock.patch.object(config, "SHOW_REASONING", False):
+            self.assertEqual([strip_ansi(line) for line in entry.render(40)], ["[回答] 答▍"])
+
+    def test_replay_empty_answer_still_shows_the_placeholder(self) -> None:
+        """重放里的空回答靠 placeholder 占位，不能被“没正文就不画”误伤。"""
+        entry = MessageEntry("assistant", placeholder="（空，未进入上下文）")
+        entry.finish()
+        self.assertEqual(len(entry.render(40)), 1)
+        self.assertIn("空，未进入上下文", entry.render(40)[0])
+
     def test_block_wraps_by_display_width(self) -> None:
         entry = BlockEntry("中文中文中文")
         lines = entry.render(4)

@@ -166,14 +166,22 @@ class MessageEntry(Entry):
 
         reasoning = "".join(self.reasoning)
         self._reasoning_height = 0
+        head_lines: list[str] = []
         if reasoning and config.SHOW_REASONING:
             reasoning = render.merge_consecutive_newlines(reasoning)
             head = console.colorize("[思考] ", console.YELLOW) + console.colorize(reasoning, console.DIM)
             # 不额外插空行：思考和回答是同一次输入的两个产物，隔开就成两段话了
             head_lines = wrap(head, width)
             self._reasoning_height = len(head_lines)
-            return head_lines + lines
-        return lines
+
+        # 还没收到正文就不画空的 `[回答] ▍`：行模式的前缀本来就是惰性打的
+        # （`_PlainMessage._answer_started`），两个后端在这里对齐。它还会在
+        # “等待”切到“思考”的一瞬间闪一下（思考一到，那行就被挤到下面然后消失），
+        # 而这段时间的存活信号已经由输入框上边框的「等待中/思考中」承担。
+        # 隐藏思考时同样什么都不画：转圈仍在转，且与行模式行为一致。
+        if self.role != "user" and not self.answer and self.placeholder is None:
+            return head_lines
+        return head_lines + lines
 
     # -- 复制 ----------------------------------------------------------
     def copy_segment(self, offset: int, width: int) -> tuple[str, str] | None:
