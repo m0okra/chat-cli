@@ -59,7 +59,11 @@ class StatusInfo:
 
 
 class Dock(Protocol):
-    """屏幕底部那块可交互区域（输入区）。"""
+    """屏幕底部那块可交互区域（输入区）。
+
+    `animation_frame()` 是**可选**的：返回当前动画帧号（无动画返回 None）。App 用
+    `getattr` 探测，所以实现的 dock 不带它也能跑（`NullDock` 与测试里的假 dock 就是）。
+    """
 
     def render(self, width: int) -> list[str]:
         """返回含上下边框的整块行，高度由自己决定。"""
@@ -120,12 +124,28 @@ class App:
         self._scrollbar_grab = 0
         self._dock_lines: list[str] = []
         self._jump_rect: tuple[int, int, int] | None = None
+        # 上一帧画出去时 dock 的动画帧号；帧号变了才重绘（转圈用）
+        self._anim_frame: int | None = None
         self.last_frame_ms = 0.0
 
     # -- 外部操作 ------------------------------------------------------
     @property
     def dirty(self) -> bool:
-        return self._dirty
+        """这一帧要不要重画。
+
+        除了“有人改了内容”，还包括“dock 的动画帧号变了”：转圈不是内容变化，没有它
+        点亮 dirty，帧循环就永远不会为了换一个字形而重绘。判据用帧号而不是“距上次
+        重绘是否满 80ms”，这样既不重复 80ms 这个常数，也不会画出重复/跳帧的字形。
+        """
+        if self._dirty:
+            return True
+        frame = self.animation_frame()
+        return frame is not None and frame != self._anim_frame
+
+    def animation_frame(self) -> int | None:
+        """dock 的当前动画帧号；没有 dock 动画或 dock 不支持则 None。"""
+        getter = getattr(self.dock, "animation_frame", None)
+        return None if getter is None else getter()
 
     def flash_active(self) -> bool:
         return bool(self._flash) and time.monotonic() < self._flash_until
@@ -361,6 +381,7 @@ class App:
             self._dirty = True
 
         dock_lines = self.dock.render(width)
+        anim_frame = self.animation_frame()
         status_line = self._compose_status(width)
         dock_h = min(max(1, len(dock_lines)), max(1, height - 2))
         transcript_h = max(1, height - dock_h - 1)
@@ -423,6 +444,7 @@ class App:
         self.screen.flush(absolute)
 
         self._dirty = False
+        self._anim_frame = anim_frame
         self.last_frame_ms = (time.perf_counter() - started) * 1000
 
     def _highlight_row(
@@ -513,7 +535,7 @@ class App:
     def _compose_status(self, width: int) -> str:
         """拼状态行。**只有左+中走 DIM**，右侧那格保持默认亮度。
 
-        右格是整行里唯一会变的东西（生成中…／复制 flash），压暗它等于把反馈藏进背景；
+        右格是整行里唯一会变的东西（flash ／ 编辑模式），压暗它等于把反馈藏进背景；
         左+中是常量信息，压暗才让整行退成页脚。DIM 写死不跟 `console.colorize` 走——
         那个在非 tty（含黄金画面测试）下会直接吞掉颜色码，测不到就成了摆设。
         """

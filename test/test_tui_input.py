@@ -21,6 +21,7 @@ from chatcli import config, console, presets, tree, ui  # noqa: E402
 from chatcli.sessions import Session  # noqa: E402
 from chatcli.tui.adapter import Exit, Interrupt, Submit, ToggleReasoning, TuiUI  # noqa: E402
 from chatcli.tui import adapter  # noqa: E402
+from chatcli.tui.activity import FRAMES, Activity  # noqa: E402
 from chatcli.tui.editor import Completion, Editor  # noqa: E402
 from chatcli.tui.input import Key, Mouse, Paste, classify, split_sequences  # noqa: E402
 from chatcli.tui.terminal import FakeTerminal  # noqa: E402
@@ -223,6 +224,160 @@ class EditorHeightTests(unittest.TestCase):
         lines = editor.render(40)
         self.assertLessEqual(len(lines), max(3, 10 - 3))
         self.assertEqual(set(lines[0]), {"─"})
+
+
+class _Clock:
+    """可拨的时钟：黄金画面测试不要靠 sleep 去撞 80ms 的边界。"""
+
+    def __init__(self, now: float = 500.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class ActivityTests(unittest.TestCase):
+    """阶段机：只进不退、切阶段不重置转圈（排版在 BorderActivityTests）。"""
+
+    def test_starts_waiting(self) -> None:
+        activity = Activity(clock=lambda: 100.0)
+        self.assertEqual(activity.label, "等待中")
+        self.assertEqual(activity.frame(), "⠋")
+
+    def test_reasoning_then_content(self) -> None:
+        activity = Activity(clock=lambda: 100.0)
+        activity.advance(True)
+        self.assertEqual(activity.label, "思考中")
+        activity.advance(False)
+        self.assertEqual(activity.label, "回答中")
+
+    def test_never_goes_back_to_thinking(self) -> None:
+        """上游会在正文之后补一段思考（interleaved / 思考块回放），阶段不能倒退。"""
+        activity = Activity(clock=lambda: 100.0)
+        activity.advance(False)
+        activity.advance(True)
+        self.assertEqual(activity.label, "回答中")
+
+    def test_content_first_skips_thinking(self) -> None:
+        """`/think off` 的模型第一个 chunk 就是正文，不该先演一帧「思考中」。"""
+        activity = Activity(clock=lambda: 100.0)
+        activity.advance(False)
+        self.assertEqual(activity.label, "回答中")
+
+    def test_frames_advance_with_time(self) -> None:
+        start = 100.0
+        activity = Activity(clock=lambda: start)
+        self.assertEqual(activity.frame_index(), 0)
+        self.assertEqual(activity.frame(start + 0.081), FRAMES[1])
+        self.assertEqual(activity.frame(start + 0.165), FRAMES[2])
+        self.assertEqual(activity.frame(start + 0.79), FRAMES[9])
+        self.assertEqual(activity.frame(start + 0.81), FRAMES[0])   # 绕回第 0 帧
+
+    def test_phase_change_does_not_reset_the_spinner(self) -> None:
+        """pi 的 `Loader` 整轮存活，`setMessage()` 不动 `currentFrame`，照搬。"""
+        start = 100.0
+        activity = Activity(clock=lambda: start)
+        activity.advance(True)
+        self.assertEqual(activity.frame(start + 0.33), FRAMES[4])
+        activity.advance(False)
+        self.assertEqual(activity.frame(start + 0.33), FRAMES[4])
+
+    def test_clock_going_backwards_keeps_frame_zero(self) -> None:
+        activity = Activity(clock=lambda: 100.0)
+        self.assertEqual(activity.frame_index(50.0), 0)
+
+
+class BorderActivityTests(unittest.TestCase):
+    """输入框上边框的活动指示：排版照搬 pi 的 `CustomEditor.renderTopBorder`。"""
+
+    def make(self, *, hidden_rows: int = 0) -> tuple[Editor, _Clock]:
+        clock = _Clock()
+        editor = Editor(rows_provider=lambda: 24, clock=clock)
+        if hidden_rows:
+            # 40 行文本 + 24 行终端 → 可视 7 行，光标在末尾，上方藏 33 行
+            editor.set_text("\n".join(str(i) for i in range(40)))
+        return editor, clock
+
+    @staticmethod
+    def cyan(text: str) -> str:
+        return f"{console.CYAN}{text}{console.RESET}"
+
+    def test_idle_border_is_plain_and_centered(self) -> None:
+        editor, _clock = self.make()
+        self.assertEqual(editor.render(20)[0], "─" * 20)
+        self.assertIsNone(editor.animation_frame())
+        # 有隐藏行时标签居中（与 pi 的 createScrollBorder 一致），而不是贴左端
+        editor.set_text("\n".join(str(i) for i in range(40)))
+        row = strip_text(editor.render(20)[0])
+        self.assertEqual(row, "─" * 4 + " ↑ 33 more " + "─" * 5)
+
+    def test_waiting_phase_on_the_left(self) -> None:
+        editor, _clock = self.make()
+        editor.start_activity()
+        self.assertEqual(
+            editor.render(40)[0],
+            "── " + self.cyan("⠋ 等待中") + " " + "─" * 28,
+        )
+        self.assertEqual(visible_width(editor.render(40)[0]), 40)
+
+    def test_phases_change_the_label(self) -> None:
+        editor, _clock = self.make()
+        editor.start_activity()
+        editor.advance_activity(True)
+        self.assertIn(self.cyan("⠋ 思考中"), editor.render(40)[0])
+        editor.advance_activity(False)
+        self.assertIn(self.cyan("⠋ 回答中"), editor.render(40)[0])
+        self.assertEqual(editor.animation_frame(), 0)
+
+    def test_spinner_advances_one_frame_per_80ms(self) -> None:
+        editor, clock = self.make()
+        editor.start_activity()
+        clock.now += 0.081
+        self.assertIn(self.cyan(FRAMES[1] + " 等待中"), editor.render(40)[0])
+        self.assertEqual(editor.animation_frame(), 1)
+        clock.now += 0.081
+        self.assertEqual(editor.animation_frame(), 2)
+
+    def test_overflow_label_is_centered_next_to_the_status(self) -> None:
+        editor, _clock = self.make(hidden_rows=1)
+        editor.start_activity()
+        row = strip_text(editor.render(40)[0])
+        # "── " + 状态(8) + " " + 2 格填充 + 居中的 " ↑ 33 more " + 15 格填充
+        self.assertEqual(row, "── ⠋ 等待中 ── ↑ 33 more " + "─" * 15)
+        self.assertIn(self.cyan("⠋ 等待中"), editor.render(40)[0])
+
+    def test_overflow_wins_over_the_label_when_tight(self) -> None:
+        """30 列：pi 会先丢文字、保住居中的 `↑ N more`（`renderSpinnerInBorder`）。"""
+        editor, _clock = self.make(hidden_rows=1)
+        editor.start_activity()
+        row = strip_text(editor.render(30)[0])
+        self.assertEqual(row, "── ⠋ ──── ↑ 33 more " + "─" * 10)
+        self.assertNotIn("等待中", row)
+
+    def test_very_narrow_border_keeps_only_the_spinner(self) -> None:
+        """20 列：连"转圈+overflow"都放不下，pi 会连文字带标签一起丢。"""
+        editor, _clock = self.make(hidden_rows=1)
+        editor.start_activity()
+        row = strip_text(editor.render(20)[0])
+        self.assertEqual(row, "── ⠋ " + "─" * 15)
+        self.assertNotIn("more", row)
+
+    def test_border_width_always_exact(self) -> None:
+        """任何宽度、有没有隐藏行、哪一种降级，都不能把边框撑宽或缩窄。"""
+        for hidden_rows in (0, 1):
+            for width in range(1, 61):
+                editor, _clock = self.make(hidden_rows=hidden_rows)
+                editor.start_activity()
+                line = editor.render(width)[0]
+                self.assertEqual(visible_width(line), width, (hidden_rows, width, line))
+
+    def test_stopping_activity_restores_the_plain_border(self) -> None:
+        editor, _clock = self.make()
+        editor.start_activity()
+        self.assertIn("等待中", editor.render(20)[0])
+        editor.stop_activity()
+        self.assertEqual(set(editor.render(20)[0]), {"─"})
+        self.assertIsNone(editor.animation_frame())
 
 
 class EditorTests(unittest.TestCase):

@@ -432,5 +432,64 @@ class AppLayoutTests(unittest.TestCase):
         self.assertTrue(row.startswith("\x1b[2m"), repr(row))
 
 
+class AnimatedDock:
+    """带 `animation_frame()` 的假 dock；frame=None 表示动画停了。"""
+
+    def __init__(self, frame: int | None = 0) -> None:
+        self.frame: int | None = frame
+
+    def render(self, width: int) -> list[str]:
+        return ["─" * width, "⠋", "─" * width]
+
+    def cursor(self) -> tuple[int, int] | None:
+        return 1, 0
+
+    def animation_frame(self) -> int | None:
+        return self.frame
+
+
+class AnimationThrottleTests(unittest.TestCase):
+    """转圈靠 App 重绘才动；不能因此变成 60fps 常亮重绘。"""
+
+    def make(self, dock) -> tuple[App, FakeTerminal]:
+        term = FakeTerminal(40, 12)
+        term.start()
+        app = App(term, Transcript(), dock)
+        app.render_frame()
+        return app, term
+
+    def test_frame_change_marks_dirty_once(self) -> None:
+        dock = AnimatedDock()
+        app, _term = self.make(dock)
+        self.assertFalse(app.dirty)
+        dock.frame = 1
+        self.assertTrue(app.dirty)
+        app.render_frame()
+        self.assertFalse(app.dirty, "同一帧号不该反复重绘")
+        dock.frame = 2
+        self.assertTrue(app.dirty)
+
+    def test_stopping_the_animation_restores_still_frames(self) -> None:
+        dock = AnimatedDock()
+        app, _term = self.make(dock)
+        dock.frame = None   # 本轮结束：Editor.activity 被清掉，帧号变 None
+        app.render_frame()
+        self.assertFalse(app.dirty)
+
+    def test_request_render_still_works(self) -> None:
+        app, _term = self.make(NullDock())
+        self.assertFalse(app.dirty)
+        app.request_render()
+        self.assertTrue(app.dirty)
+        app.render_frame()
+        self.assertFalse(app.dirty)
+
+    def test_null_dock_without_animation_api_is_fine(self) -> None:
+        """`animation_frame()` 是可选的：没它就用 `getattr` 取 None，不报错。"""
+        app, _term = self.make(NullDock())
+        self.assertIsNone(app.animation_frame())
+        self.assertFalse(app.dirty)
+
+
 if __name__ == "__main__":
     unittest.main()

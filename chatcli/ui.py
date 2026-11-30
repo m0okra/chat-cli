@@ -39,7 +39,7 @@ class MessageHandle(Protocol):
         """追加一段增量文本。reasoning=True 表示这是思考内容。"""
 
     def end(self) -> None:
-        """本轮结束。后端据此收尾（plain 补一个换行，TUI 停止"生成中"标记）。"""
+        """本轮结束。后端据此收尾（plain 补一个换行，TUI 收起流式光标）。"""
 
 
 @runtime_checkable

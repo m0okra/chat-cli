@@ -11,6 +11,7 @@
 - 会话内历史（↑/↓，多行时光标优先移动，到首/末行才翻历史）
 - `/` 命令补全（Tab 依次循环候选，其余按键重置循环）
 - Emacs 最小集：Ctrl+A/E/U/K/W、Ctrl+←/→ 按词移动、Ctrl+J / Alt+Enter 换行
+- 上边框的活动指示（`── ⠋ 思考中 ────`）：阶段在 `activity.py`，这里只管排版
 
 **刻意不做**：undo/redo、kill-ring、双击选词、`@` 文件补全、语法高亮。
 """
@@ -18,9 +19,12 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
+from typing import Callable
 
 from .. import console
+from .activity import Activity
 from .input import classify
 from .text import char_width, visible_width
 
@@ -32,6 +36,11 @@ LARGE_PASTE_CHARS = 1000
 MAX_VISIBLE_LINES = 10
 
 
+def _overflow_label(text: str) -> str:
+    """`↑ N more` 标签：沿用 `console.colorize`（非 tty 下原样返回，测试只看字符）。"""
+    return console.colorize(text, console.CYAN) if text else ""
+
+
 @dataclass
 class Completion:
     name: str
@@ -39,7 +48,12 @@ class Completion:
 
 
 class Editor:
-    def __init__(self, commands: list[Completion] | None = None, rows_provider=None) -> None:
+    def __init__(
+        self,
+        commands: list[Completion] | None = None,
+        rows_provider=None,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
         self.lines: list[str] = [""]
         self.row = 0
         self.col = 0
@@ -58,6 +72,9 @@ class Editor:
         self._last_cursor = (0, 0)
         self.editing = False
         self.completion_enabled = True
+        # 本轮生成的活动指示；None = 空闲。由 `TuiUI` 建/清、推进阶段，这里只负责画。
+        self._clock: Callable[[], float] = clock or time.monotonic
+        self.activity: Activity | None = None
 
     # -- 文本 ----------------------------------------------------------
     @property
@@ -87,6 +104,29 @@ class Editor:
         if not enabled:
             self._completing = False
             self._complete_prefix = None
+
+    # -- 活动指示 ------------------------------------------------------
+    def start_activity(self) -> None:
+        """开一轮的指示（`TuiUI.set_busy(True)` 调）。时钟与编辑器共用一份。"""
+        self.activity = Activity(clock=self._clock)
+
+    def stop_activity(self) -> None:
+        self.activity = None
+
+    def advance_activity(self, reasoning: bool) -> None:
+        """刚到一个 chunk：推进阶段（只进不退的规则在 `Activity.advance` 里）。"""
+        if self.activity is not None:
+            self.activity.advance(reasoning)
+
+    def animation_frame(self) -> int | None:
+        """当前转圈帧号；没有活动指示时 None。
+
+        `App` 靠它判断"这一帧画出来会不会变"：帧号变了才重绘。所以 App 里不需要
+        再重复 80ms 这个常数，也不会出现"重绘了但字形没变"的浪费。
+        """
+        if self.activity is None:
+            return None
+        return self.activity.frame_index(self._clock())
 
     def submit_text(self) -> str:
         """取出并展开粘贴标记后的完整文本。"""
@@ -398,7 +438,7 @@ class Editor:
         hidden_above = self._scroll
         hidden_below = max(0, len(rows) - self._scroll - len(visible))
 
-        out: list[str] = [self._border(width, "↑", hidden_above)]
+        out: list[str] = [self._top_border(width, hidden_above)]
         for offset, (line_index, start, text) in enumerate(visible):
             body = text
             if line_index == self.row and self._scroll + offset == cursor_visual:
@@ -414,19 +454,93 @@ class Editor:
             out.extend(self._render_completion(width)[:room])
         return out
 
+    def _top_border(self, width: int, hidden: int) -> str:
+        """上边框：生成中有活动指示就把它拼进去，否则退回普通的 `↑ N more` 边框。"""
+        if self.activity is None:
+            return self._border(width, "↑", hidden)
+        return self._activity_border(width, hidden)
+
     def _border(self, width: int, arrow: str, hidden: int) -> str:
+        """`↑/↓ N more` 居中（与 pi 的 `createScrollBorder` 一致）。"""
         width = max(1, width)
         if hidden <= 0:
-            text = "─" * width
-            return f"{console.BRIGHT_BLUE}{text}{console.RESET}" if self.editing else text
+            return self._paint("─" * width)
         label = f" {arrow} {hidden} more "
         label_width = visible_width(label)
-        if label_width >= width:
-            text = "─" * width
-            return f"{console.BRIGHT_BLUE}{text}{console.RESET}" if self.editing else text
+        if label_width + 2 > width:
+            # 连标签都放不下：整条纯填充，不显示半截
+            return self._paint("─" * width)
+        left = (width - label_width) // 2
+        right = width - left - label_width
         if self.editing:
-            return f"{console.BRIGHT_BLUE}{label}{'─' * (width - label_width)}{console.RESET}"
-        return console.colorize(label, console.CYAN) + "─" * (width - label_width)
+            return self._paint("─" * left + label + "─" * right)
+        return "─" * left + console.colorize(label, console.CYAN) + "─" * right
+
+    def _activity_border(self, width: int, hidden: int) -> str:
+        """`── ⠋ 思考中 ────────`，排版照搬 pi 的 `CustomEditor.renderTopBorder`。
+
+        两条规则原样移植：
+
+        1. 状态永远贴在左端，`↑ N more` **居中**在它右边的剩余段里；
+        2. 挤不下时先把状态降级成"只剩转圈"（pi 的 `renderSpinnerInBorder`），再窄
+           就只留 `── ` + 状态 + 补满，最后连 `── ` 都丢掉。
+
+        与 pi 的唯一差异：pi 先用 `width - 5` 把状态文字截断再拼，这里改成"整段放得下
+        就用整段，否则退成转圈"——汉字被从字中间切开比丢掉整段更难看。
+        """
+        width = max(1, width)
+        activity = self.activity
+        if activity is None:   # 只有 `_top_border` 会走到这里，防手滑
+            return self._border(width, "↑", hidden)
+        spinner = activity.frame(self._clock())
+        full = f"{spinner} {activity.label}"
+        status, status_width = full, visible_width(full)
+        overflow = f" ↑ {hidden} more " if hidden > 0 else None
+        overflow_width = visible_width(overflow) if overflow is not None else 0
+        # 居中位置只由宽度决定，与底下写了什么无关（pi 用 floor）
+        overflow_start = max(0, (width - overflow_width) // 2)
+
+        def fits_overflow() -> bool:
+            # 闭包读的是上面的 status_width，降级后调用会看到新值
+            return bool(
+                overflow is not None
+                and overflow_width + 2 <= width
+                and overflow_start - (3 + status_width + 1) >= 1
+            )
+
+        if overflow is not None and not fits_overflow():
+            status, status_width = spinner, visible_width(spinner)
+        if fits_overflow():
+            left_block = 3 + status_width + 1   # "── " + 状态 + 一个空格
+            middle = "─" * max(0, overflow_start - left_block)
+            tail = "─" * max(0, width - overflow_start - overflow_width)
+            return (
+                self._paint("── ")
+                + self._status(status)
+                + self._paint(" " + middle)
+                + _overflow_label(overflow or "")
+                + self._paint(tail)
+            )
+        if width >= status_width + 5:
+            pad = "─" * (width - status_width - 4)
+            return self._paint("── ") + self._status(status) + self._paint(" " + pad)
+        # 最窄：只剩转圈，前缀最多 3 格（pi 的 prefixWidth）
+        status, status_width = spinner, visible_width(spinner)
+        prefix = min(3, max(0, width - status_width))
+        rest = "─" * max(0, width - prefix - status_width)
+        return self._paint("─" * prefix) + self._status(status) + self._paint(rest)
+
+    def _paint(self, text: str) -> str:
+        """边框字符本身：编辑模式整条亮蓝，平时不着色。"""
+        return f"{console.BRIGHT_BLUE}{text}{console.RESET}" if self.editing else text
+
+    def _status(self, text: str) -> str:
+        """活动指示整段走 CYAN（转圈与文字同色）。
+
+        不用 `console.colorize`：它在非 tty（含黄金画面测试）下会直接吞掉转义，
+        测不到就成了摆设。理由与 `app._dim()` 相同。
+        """
+        return f"{console.CYAN}{text}{console.RESET}" if text else ""
 
     def _with_cursor(self, text: str, column: int) -> str:
         """在 column 处插入一个反显单元：盖住该字符，行尾就补一个空格。"""

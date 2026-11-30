@@ -216,7 +216,6 @@ def run_tui(state: ChatState, is_new: bool = False) -> None:
         return StatusInfo(
             left=f"{presets.current().model} · {thinking}",
             middle=f"上下文 {count} 条 / {chars} 字{display}",
-            right="生成中…" if tui.busy else "",
         )
 
     tui = tui_adapter.TuiUI(

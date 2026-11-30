@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -90,6 +91,8 @@ class RunTuiIntegrationTests(unittest.TestCase):
         self.frames = 0
         self._captured: list[str] = []
         self.tui = None
+        # 可选钩子：每帧把屏幕行记一份（上边框活动指示的端到端断言用）
+        self._record = None
 
     def tearDown(self) -> None:
         (
@@ -127,6 +130,8 @@ class RunTuiIntegrationTests(unittest.TestCase):
                         self._handle_event(event)
                     self.app.status = self.status_provider()
                     self.app.render_frame()
+                    if test._record is not None:
+                        test._record(term.screen_lines())
                     test.frames += 1
                     time.sleep(0.002)   # 给 worker 线程一点时间，否则忙态判断会随机器而变
                     if not self.running:
@@ -157,6 +162,48 @@ class RunTuiIntegrationTests(unittest.TestCase):
         with self._patch():
             entry.run_tui(state)
         self.assertIsNotNone(state.session.leaf)
+
+    def test_border_shows_turn_phase_then_clears(self) -> None:
+        """输入框上边框是"忙不忙、在哪一档"的唯一出口（状态行不再写 `生成中…`）。"""
+        seen_thinking = threading.Event()
+        seen_answering = threading.Event()
+
+        def stream(messages):
+            yield "reasoning", "先想一想"
+            # 等主循环真画出一帧「思考中」再发正文：不靠 sleep 撞时间窗
+            seen_thinking.wait(2.0)
+            yield "content", "假回答正文"
+            # 同上：答案短的时候整轮可能在两帧之间就结束了，等「回答中」真的画出来
+            seen_answering.wait(2.0)
+            yield "usage", {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}
+            yield "finish", "stop"
+
+        api.stream_chat = stream
+        frames: list[str] = []
+
+        def record(lines: list[str]) -> None:
+            text = "\n".join(lines)
+            if "思考中" in text:
+                seen_thinking.set()
+            if "回答中" in text:
+                seen_answering.set()
+            frames.append(text)
+
+        self._record = record
+        state = ChatState(new_session())
+        with self._patch():
+            entry.run_tui(state)
+
+        self.assertTrue(any("思考中" in frame for frame in frames), "思考中没标出来")
+        self.assertTrue(any("回答中" in frame for frame in frames), "回答中没标出来")
+        first_thinking = next(i for i, f in enumerate(frames) if "思考中" in f)
+        first_answering = next(i for i, f in enumerate(frames) if "回答中" in f)
+        self.assertLess(first_thinking, first_answering)
+        # 只进不退：正文开始之后不该再退回「思考中」
+        self.assertFalse(any("思考中" in f for f in frames[first_answering:]))
+        # 本轮结束后边框恢复成一条线，状态行也不再重复“生成中”
+        self.assertNotIn("回答中", frames[-1])
+        self.assertFalse(any("生成中" in frame for frame in frames))
 
     def test_resume_switches_prompt_and_session_for_next_turn(self) -> None:
         """回归：/resume 后主循环闭包还拿着旧会话，下一轮仍用旧提示词并写回旧文件。"""

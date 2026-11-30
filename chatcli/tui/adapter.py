@@ -121,6 +121,8 @@ class _TuiMessage:
         with self._ui.lock:
             self._entry.append(text, reasoning)
             self._ui.transcript.touch(self._entry)
+            # 输入框上边框的阶段指示：思考块→思考中，正文块→回答中（只进不退）
+            self._ui.editor.advance_activity(reasoning)
         self._ui.app.request_render()
 
     def end(self) -> None:
@@ -597,7 +599,16 @@ class TuiUI:
 
     # -- 供 main.py 使用 ----------------------------------------------
     def set_busy(self, busy: bool) -> None:
+        """生成开关。也是上边框活动指示的生命周期：开→建，关→清。
+
+        阶段推进不在这里，在 `_TuiMessage.append()`（那里才看得到 chunk 是思考还是
+        正文）；这里只管出生与销毁，所以“等待中”会持续到第一个 chunk 到货。
+        """
         self._busy = busy
+        if busy:
+            self.editor.start_activity()
+        else:
+            self.editor.stop_activity()
         self.app.request_render()
 
     def flash(self, text: str) -> None:
