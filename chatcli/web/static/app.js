@@ -15,7 +15,9 @@
   let state = null, source = null, syncing = false, actionPending = false;
   const pendingActions = new Map();
   let streaming = null, streamedEntry = null, modalKind = null, editing = null;
-  let suggestions = [], suggestionIndex = 0;
+  let suggestions = [], suggestionIndex = 0, suggestionValue = '';
+  const COMPOSER_HINT = 'Enter 发送 · Shift + Enter 换行';
+  const SUGGEST_HINT = '↑↓ 选择 · Tab 补全';
   const operationId = () => globalThis.crypto.randomUUID();
 
   function el(tag, options = {}, children = []) {
@@ -33,7 +35,7 @@
     }
     return node;
   }
-  const button = (text, handler, className = 'button') => el('button', { class: className, type: 'button', text, onclick: handler });
+  const button = (text, handler, className = 'button', extra = {}) => el('button', { class: className, type: 'button', text, onclick: handler, ...extra });
   const escapeHTML = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const short = (text, length = 80) => String(text || '').replace(/\s+/g, ' ').trim().slice(0, length) || '(空消息)';
   const phaseText = { idle: '就绪', waiting: '等待模型…', thinking: '思考中…', answering: '回答中…' };
@@ -425,24 +427,118 @@
     ui.modalBody.append(el('p', { class: 'modal-description', text: '预设文件只保存在服务端 presets/ 目录。网页只能切换，不会暴露或编辑密钥。' }), grid, values);
   }
 
+  // 会话树骨架：只有父节点有多个孩子时才缩进；单链保持紧凑（与 TUI 一致）。
+  // 返回的行带 gutters/connector，由 CSS 负责把线画出来。
+  function layoutTree(nodes) {
+    const byId = new Map(nodes.map(node => [node.id, node]));
+    const children = new Map();
+    const roots = [];
+    const hasSyntheticRoot = byId.has('0');
+    for (const node of nodes) {
+      if (node.id === '0') { roots.push(node); continue; }
+      let parent = node.parent_id;
+      if (!parent || !byId.has(parent)) parent = hasSyntheticRoot ? '0' : null;
+      if (parent === null) roots.push(node);
+      else {
+        if (!children.has(parent)) children.set(parent, []);
+        children.get(parent).push(node);
+      }
+    }
+    const multipleRoots = roots.length > 1;
+    const rows = [];
+    const stack = roots
+      .map((node, index) => ({
+        node, depth: multipleRoots ? 1 : 0, connector: multipleRoots,
+        isLast: index === roots.length - 1, gutters: {},
+      }))
+      .reverse();
+    while (stack.length) {
+      const frame = stack.pop();
+      rows.push(frame);
+      const kids = children.get(frame.node.id) || [];
+      const branched = kids.length > 1;
+      const childDepth = frame.depth + (branched ? 1 : 0);
+      const childGutters = { ...frame.gutters };
+      if (frame.connector) childGutters[frame.depth - 1] = !frame.isLast;
+      for (let index = kids.length - 1; index >= 0; index -= 1) {
+        stack.push({
+          node: kids[index], depth: childDepth, connector: branched,
+          isLast: index === kids.length - 1, gutters: childGutters,
+        });
+      }
+    }
+    return rows;
+  }
+
+  function treeGuides(frame) {
+    const cells = [];
+    for (let level = 0; level < frame.depth; level += 1) {
+      if (Object.prototype.hasOwnProperty.call(frame.gutters, level)) {
+        cells.push(frame.gutters[level] ? 'v' : 'blank');
+      } else if (frame.connector && level === frame.depth - 1) {
+        cells.push(frame.isLast ? 'elbow' : 'tee');
+      } else {
+        cells.push('blank');
+      }
+    }
+    return cells;
+  }
+
   function showTree(forEdit = false) {
     if (!state) return;
     openModal(forEdit ? '选择要编辑的历史消息' : '会话树', forEdit ? 'edit-picker' : 'tree');
     ui.modalBody.append(el('p', { class: 'modal-description', text: forEdit ? '提交后会创建新分支，原消息与其后代都会保留。' : '选择 assistant 或空起点直接切换；选择 user 将预填原文，并在下次发送时从其父节点分叉。' }));
     const list = el('div', { class: 'tree-list' });
-    for (const node of state.session.tree) {
+    for (const frame of layoutTree(state.session.tree)) {
+      const node = frame.node;
       const tools = el('div', { class: 'tree-actions' });
       if (!forEdit) {
-        if (node.role === 'root') tools.append(button('切到起点', () => selectBranch('0'), 'button small'));
-        else if (node.role === 'user') tools.append(button('预填重发', () => branchPrefill(node.id), 'button small'));
-        else if (node.role !== 'error') tools.append(button('切到这里', () => selectBranch(node.id), 'button small'));
-        if (node.editable) tools.append(button('编辑', () => beginEdit(node.id), 'button small'));
-      } else if (node.editable) tools.append(button('编辑', () => beginEdit(node.id), 'button small'));
-      list.append(el('div', { class: `tree-row${node.active ? ' active' : ''}${node.current ? ' current' : ''}`, style: { '--depth': Math.min(node.depth, 8) } }, [
-        el('div', { class: 'tree-text' }, [el('span', { class: 'tree-role', text: `#${node.id} ${node.role}` }), el('span', { class: 'tree-preview', title: node.content || '', text: short(node.content) })]), tools,
-      ]));
+        if (node.editable) {
+          tools.append(button('编辑', () => beginEdit(node.id), 'button small', {
+            title: '编辑此消息并创建新分支', 'aria-label': '编辑此消息并创建新分支',
+          }));
+        }
+        if (node.role === 'root') {
+          tools.append(button('切换', () => selectBranch('0'), 'button small', { title: '切换到此起点', 'aria-label': '切换到此起点' }));
+        } else if (node.role === 'user') {
+          tools.append(button('切换', () => branchPrefill(node.id), 'button small', { title: '切换到此用户消息的父节点，并预填原文', 'aria-label': '切换到此用户消息的父节点，并预填原文' }));
+        } else if (node.role !== 'error') {
+          tools.append(button('切换', () => selectBranch(node.id), 'button small', { title: '切换到此分支', 'aria-label': '切换到此分支' }));
+        }
+      } else if (node.editable) {
+        tools.append(button('编辑', () => beginEdit(node.id), 'button small', {
+          title: '编辑此消息并创建新分支', 'aria-label': '编辑此消息并创建新分支',
+        }));
+      }
+      const guides = el('div', { class: 'tree-guides' }, treeGuides(frame).map(kind =>
+        el('span', { class: `tree-guide ${kind}` })));
+      const content = el('div', { class: 'tree-content' }, [
+        el('div', { class: 'tree-text' }, [
+          el('span', { class: 'tree-role', text: `#${node.id} ${node.role}` }),
+          el('span', { class: 'tree-preview', title: node.content || '', text: short(node.content) }),
+        ]),
+        tools,
+      ]);
+      list.append(el('div', {
+        class: `tree-row${node.active ? ' active' : ''}${node.current ? ' current' : ''}`,
+        dataset: { nodeId: node.id },
+      }, [guides, content]));
     }
     ui.modalBody.append(list);
+    // 行高有奇偶，50% 可能落在半像素上导致线宽不一致；按 2px 线身取整数线位。
+    // 在下一帧再校正一次滚动条引起的尺寸变化。
+    const alignTreeLines = () => {
+      if (!list.isConnected) return;
+      for (const row of list.querySelectorAll('.tree-row')) {
+        const height = row.getBoundingClientRect().height;
+        if (!height) continue;
+        row.style.setProperty('--tree-line-y', `${Math.max(0, Math.floor((height - 2) / 2))}px`);
+      }
+    };
+    requestAnimationFrame(() => {
+      alignTreeLines();
+      requestAnimationFrame(alignTreeLines);
+    });
   }
 
   async function selectBranch(nodeId) {
@@ -506,16 +602,54 @@
     $('prompt-path').focus();
   }
 
+  function hideSuggestions() {
+    ui.suggestions.classList.add('hidden');
+    ui.input.setAttribute('aria-expanded', 'false');
+    ui.input.removeAttribute('aria-activedescendant');
+    ui.composerHint.textContent = COMPOSER_HINT;
+    suggestions = [];
+    suggestionIndex = 0;
+    suggestionValue = '';
+  }
+
+  function acceptSuggestion(command) {
+    if (!command) return;
+    ui.input.value = command.name + ' ';
+    ui.input.focus();
+    hideSuggestions();
+    ui.input.setSelectionRange(ui.input.value.length, ui.input.value.length);
+  }
+
   function updateSuggestions() {
     const value = ui.input.value;
-    if (!/^\/[\w-]*$/.test(value) || !state) { ui.suggestions.classList.add('hidden'); suggestions = []; return; }
-    suggestions = state.commands.filter(c => c.name.startsWith(value)).slice(0, 9);
-    suggestionIndex = Math.min(suggestionIndex, Math.max(0, suggestions.length - 1));
+    if (!state || !/^\/[\w-]*$/.test(value)) { hideSuggestions(); return; }
+    if (value !== suggestionValue) {
+      suggestionValue = value;
+      suggestionIndex = 0;
+    }
+    suggestions = state.commands.filter(c => c.name.startsWith(value));
+    if (!suggestions.length) { hideSuggestions(); return; }
+    suggestionIndex = (suggestionIndex + suggestions.length) % suggestions.length;
     ui.suggestions.replaceChildren(...suggestions.map((command, index) => el('button', {
-      type: 'button', class: `command-suggestion${index === suggestionIndex ? ' active' : ''}`,
-      onclick: () => { ui.input.value = command.name + ' '; ui.suggestions.classList.add('hidden'); ui.input.focus(); updateSuggestions(); },
+      type: 'button', role: 'option', id: `command-option-${index}`,
+      class: `command-suggestion${index === suggestionIndex ? ' active' : ''}`,
+      'aria-selected': index === suggestionIndex ? 'true' : 'false',
+      onclick: () => acceptSuggestion(command),
     }, [el('code', { text: command.name }), el('span', { text: command.description })])));
-    ui.suggestions.classList.toggle('hidden', !suggestions.length);
+    ui.suggestions.classList.remove('hidden');
+    ui.input.setAttribute('aria-expanded', 'true');
+    ui.input.setAttribute('aria-activedescendant', `command-option-${suggestionIndex}`);
+    ui.composerHint.textContent = SUGGEST_HINT;
+    requestAnimationFrame(() => {
+      const active = ui.suggestions.querySelector('.command-suggestion.active');
+      if (!active) return;
+      const top = active.offsetTop;
+      const bottom = top + active.offsetHeight;
+      if (top < ui.suggestions.scrollTop) ui.suggestions.scrollTop = top;
+      else if (bottom > ui.suggestions.scrollTop + ui.suggestions.clientHeight) {
+        ui.suggestions.scrollTop = bottom - ui.suggestions.clientHeight;
+      }
+    });
   }
   function resizeInput() {
     ui.input.style.height = 'auto';
@@ -524,7 +658,7 @@
   async function submit() {
     const text = ui.input.value.trim();
     if (!text || state?.generation.active || actionPending) return;
-    ui.suggestions.classList.add('hidden');
+    hideSuggestions();
     if (text.startsWith('/')) {
       ui.input.value = '';
       resizeInput();
@@ -537,15 +671,29 @@
   }
 
   ui.input.addEventListener('input', () => { resizeInput(); updateSuggestions(); });
+  ui.input.addEventListener('focus', updateSuggestions);
   ui.input.addEventListener('keydown', event => {
     if (!ui.suggestions.classList.contains('hidden') && suggestions.length) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault(); suggestionIndex = (suggestionIndex + (event.key === 'ArrowDown' ? 1 : -1) + suggestions.length) % suggestions.length; updateSuggestions(); return;
       }
-      if (event.key === 'Tab') { event.preventDefault(); ui.input.value = suggestions[suggestionIndex].name + ' '; updateSuggestions(); return; }
+      if (event.key === 'Tab') { event.preventDefault(); acceptSuggestion(suggestions[suggestionIndex]); return; }
     }
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit(); }
-    if (event.key === 'Escape') { ui.suggestions.classList.add('hidden'); if (!ui.backdrop.classList.contains('hidden')) closeModal(); }
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      // 命令只输入到一半时，Enter 先补全；已是完整命令才直接执行。
+      const popupOpen = !ui.suggestions.classList.contains('hidden');
+      const exact = suggestions.some(command => command.name === ui.input.value);
+      if (popupOpen && suggestions.length && !exact) {
+        acceptSuggestion(suggestions[suggestionIndex]);
+        return;
+      }
+      submit();
+    }
+    if (event.key === 'Escape') { hideSuggestions(); if (!ui.backdrop.classList.contains('hidden')) closeModal(); }
+  });
+  document.addEventListener('click', event => {
+    if (!ui.suggestions.contains(event.target) && event.target !== ui.input) hideSuggestions();
   });
   $('composer').addEventListener('submit', event => { event.preventDefault(); submit(); });
   $('new-session').onclick = () => action('new');

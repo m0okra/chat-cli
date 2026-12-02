@@ -72,9 +72,9 @@
         </div>
         <div class="composer-wrap">
           <div class="local-context hidden" id="local-context"></div>
-          <div class="command-suggestions hidden" id="command-suggestions"></div>
+          <div class="command-suggestions hidden" id="command-suggestions" role="listbox" aria-label="命令补全"></div>
           <form class="composer" id="composer">
-            <textarea id="message-input" rows="1" placeholder="发送消息，或输入 / 使用命令…" aria-label="消息或斜杠命令" autocomplete="off"></textarea>
+            <textarea id="message-input" rows="1" placeholder="发送消息，或输入 / 使用命令…" aria-label="消息或斜杠命令" aria-autocomplete="list" aria-controls="command-suggestions" aria-expanded="false" autocomplete="off"></textarea>
             <div class="composer-bottom">
               <div class="composer-hint"><span class="prompt-indicator">⌘</span><span id="composer-hint">Enter 发送 · Shift + Enter 换行</span></div>
               <div class="composer-actions">
