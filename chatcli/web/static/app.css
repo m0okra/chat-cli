@@ -1192,11 +1192,13 @@ a:focus-visible {
   gap: 0;
   font-size: var(--text-small);
 }
-/* 整行响应区：无描边、圆角、hover 只换底色，与左侧导航按钮一致。
-   --row-bg 是这一行的底色，泳道图用它把圆点的 2px 描边"挖"成底色，
-   所以底层状态一变就要同步改它，不能只改 background。 */
+/* 整行是响应区；色块由 ::before 画，上下各收 1.5px。
+   行与行之间不能留缝（泳道竖线要跨行连续），所以那点呼吸只能从色块里让出来，
+   响应区仍是整行。--row-bg 是这一行真正的底层底色，泳道图用它把圆点的 2px
+   描边“挖”成底色；--row-fill 才是画出来的色块，两者要一起改。 */
 .tree-row {
   --row-bg: var(--surface);
+  --row-fill: transparent;
   display: flex;
   align-items: stretch;
   gap: 8px;
@@ -1211,19 +1213,37 @@ a:focus-visible {
   font: inherit;
   text-align: left;
   overflow: visible;
-  transition: background 0.12s, color 0.12s;
+  transition: color 0.12s;
+}
+/* 色块本体：上下各收 1.5px（相邻两行共 3px）；仍贴着响应区左右边。 */
+.tree-row::before {
+  content: "";
+  position: absolute;
+  inset: 1.5px 0;
+  z-index: 0;
+  border-radius: 6px;
+  background: var(--row-fill);
+  pointer-events: none;
+  transition: background 0.12s;
 }
 .tree-row.clickable {
   cursor: pointer;
 }
 .tree-row.active {
   --row-bg: var(--surface-active);
-  background: var(--surface-active);
+  --row-fill: var(--surface-active);
 }
 .tree-row.clickable:hover {
   --row-bg: var(--soft);
-  background: var(--soft);
+  --row-fill: var(--soft);
   color: var(--ink);
+}
+/* 活跃分支的行本来就有底色，hover 再到 --soft 会把那一点绿洗成中性灰
+   （差值只有几个色阶，看上去像失去选中态），所以换成同色系深一级的
+   --accent-soft；非活跃行仍用 --soft。 */
+.tree-row.active.clickable:hover {
+  --row-bg: var(--accent-soft);
+  --row-fill: var(--accent-soft);
 }
 .tree-row.disabled {
   color: var(--ink-dim);
@@ -1232,6 +1252,8 @@ a:focus-visible {
 /* 泳道图：宽高由 app.js 按车道数与 --tree-row-h 算出，这里只管线条与圆点的颜色。
    线的颜色跟随 --row-bg（行底色），跟 vscode 用 --vscode-sideBar-background 挖描边同一个思路。 */
 .tree-graph {
+  position: relative;
+  z-index: 1;
   flex: 0 0 auto;
   display: block;
   overflow: visible;
@@ -1267,6 +1289,7 @@ a:focus-visible {
   gap: 8px;
   padding: 0;
   position: relative;
+  z-index: 1;
 }
 .tree-role {
   font-size: var(--text-micro);
