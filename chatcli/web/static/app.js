@@ -5,6 +5,9 @@
     title: $('session-title'), saved: $('save-status'), model: $('model-chip'), connection: $('connection-text'),
     connectionDot: $('connection-dot'), generation: $('generation-text'), preset: $('preset-nav'),
     branch: $('branch-label'), context: $('context-label'), count: $('branch-count'), transcript: $('transcript'),
+    // 欢迎卡片每次重绘都会被 replaceChildren 移出 #transcript，必须缓存引用；
+    // 切回空会话时再 $('welcome') 只会拿到 null。
+    welcome: $('welcome'),
     input: $('message-input'), send: $('send-button'), interrupt: $('interrupt-button'), version: $('version-label'),
     local: $('local-context'), suggestions: $('command-suggestions'), composerHint: $('composer-hint'),
     thinking: $('thinking-toggle'), reasoning: $('reasoning-toggle'), backdrop: $('modal-backdrop'),
@@ -128,8 +131,10 @@
       || wasAtBottom || messageCount !== previousCount || state.generation.active;
     const wrapper = el('div', { class: 'transcript-inner' });
     if (!state.session.entries.length && !state.generation.active) {
-      wrapper.append($('welcome'));
-      $('welcome').classList.remove('hidden');
+      if (ui.welcome) {
+        wrapper.append(ui.welcome);
+        ui.welcome.classList.remove('hidden');
+      }
     } else {
       for (const entry of state.session.entries) {
         if (entry.role === 'error') wrapper.append(el('div', { class: 'error-message', text: `[错误] ${entry.content}` }));
