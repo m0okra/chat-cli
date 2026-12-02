@@ -1,4 +1,15 @@
 :root {
+  --font-ui: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: Consolas, ui-monospace, monospace;
+  /* 字号刻度：全站只用这 8 个 token */
+  --text-micro: 11px;
+  --text-small: 12px;
+  --text-control: 13px;
+  --text-body: 14px;
+  --text-brand: 18px;
+  --text-title: 20px;
+  --text-display-sm: 28px;
+  --text-display: 32px;
   --paper: #f8f9fb;
   --white: #fff;
   --ink: #22282c;
@@ -13,7 +24,7 @@
   --red: #b65252;
   --shadow: 0 16px 60px #253b3414;
   --sidebar: 242px;
-  font-family: Inter, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--font-ui);
   color: var(--ink);
   background: var(--paper);
   font-synthesis: none;
@@ -68,7 +79,7 @@ a:focus-visible {
   width: 190px;
   color: var(--ink);
   text-decoration: none;
-  font-size: 19px;
+  font-size: var(--text-brand);
   letter-spacing: -0.6px;
   font-weight: 700;
 }
@@ -80,12 +91,12 @@ a:focus-visible {
   background: var(--teal);
   border-radius: 9px;
   color: white;
-  font-size: 23px;
+  font-size: 1.25em;
   line-height: 1;
 }
 .brand small {
   display: block;
-  font-size: 10px;
+  font-size: var(--text-micro);
   letter-spacing: 1.8px;
   color: var(--muted);
   font-weight: 600;
@@ -99,26 +110,26 @@ a:focus-visible {
   flex: 1;
 }
 .eyebrow {
-  font-size: 11px;
+  font-size: var(--text-micro);
   letter-spacing: 1.7px;
   font-weight: 600;
   color: var(--muted);
   text-transform: uppercase;
 }
 .session-heading strong {
-  font-size: 14px;
+  font-size: var(--text-body);
   font-weight: 600;
   white-space: nowrap;
 }
 .save-status {
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--muted);
 }
 .top-status {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--muted);
   white-space: nowrap;
 }
@@ -173,7 +184,7 @@ a:focus-visible {
   margin-bottom: 28px;
 }
 .section-label {
-  font-size: 11px;
+  font-size: var(--text-micro);
   color: var(--muted);
   padding: 0 12px;
   margin-bottom: 7px;
@@ -189,7 +200,7 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 13px;
+  font-size: var(--text-control);
   min-height: 37px;
   transition: background 0.12s;
 }
@@ -203,7 +214,7 @@ a:focus-visible {
   font-weight: 600;
 }
 .nav-action .icon {
-  font-size: 20px;
+  font-size: 1.5em;
   line-height: 14px;
   width: 16px;
   text-align: center;
@@ -212,7 +223,7 @@ a:focus-visible {
 }
 .nav-action kbd {
   margin-left: auto;
-  font-size: 10px;
+  font-size: var(--text-micro);
   color: #84918c;
   background: transparent;
   border: 0;
@@ -224,12 +235,12 @@ a:focus-visible {
   border-radius: 10px;
   min-width: 20px;
   text-align: center;
-  font-size: 11px;
+  font-size: var(--text-micro);
   padding: 2px 5px;
 }
 .subvalue {
   margin-left: auto;
-  font-size: 11px;
+  font-size: var(--text-micro);
   max-width: 80px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -242,7 +253,7 @@ a:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: #59645f;
   padding: 6px 12px;
 }
@@ -275,7 +286,7 @@ a:focus-visible {
   border: 0;
   background: none;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--text-micro);
   text-align: left;
   padding: 8px 12px;
   display: flex;
@@ -288,7 +299,7 @@ a:focus-visible {
   margin-top: auto;
 }
 .local-note {
-  font-size: 11px;
+  font-size: var(--text-micro);
   color: #97a19c;
   display: flex;
   align-items: center;
@@ -313,7 +324,7 @@ a:focus-visible {
   margin: 0 auto;
   padding: 0 46px;
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--text-micro);
   color: var(--muted);
 }
 .conversation-meta > div {
@@ -334,7 +345,7 @@ a:focus-visible {
 .quiet-button {
   border: 0;
   background: none;
-  font-size: 11px;
+  font-size: var(--text-micro);
   color: var(--muted);
   padding: 6px 0;
 }
@@ -362,30 +373,30 @@ a:focus-visible {
 .welcome-symbol {
   display: block;
   color: var(--teal);
-  font-size: 40px;
+  font-size: 2.5em;
   line-height: 1;
   margin-bottom: 25px;
 }
 .welcome h1 {
-  font-size: 32px;
+  font-size: var(--text-display);
   font-weight: 500;
   letter-spacing: -1.2px;
   color: #2f3b36;
   margin: 13px 0 16px;
 }
 .welcome > p:not(.eyebrow) {
-  font-size: 14px;
+  font-size: var(--text-body);
 }
 .welcome-hints {
   display: flex;
   justify-content: center;
   gap: 20px;
-  font-size: 11px;
+  font-size: var(--text-micro);
   margin-top: 36px;
   color: #98a19c;
 }
 .welcome-hints kbd {
-  font-size: 11px;
+  font-size: var(--text-micro);
   border: 1px solid #dfe5e0;
   border-radius: 3px;
   background: #fff;
@@ -400,7 +411,7 @@ a:focus-visible {
   animation: appear 0.2s ease;
 }
 .message-role {
-  font-size: 11px;
+  font-size: var(--text-micro);
   width: 29px;
   height: 29px;
   border: 1px solid #dce5df;
@@ -414,7 +425,7 @@ a:focus-visible {
   background: var(--teal);
   color: #fff;
   border-color: var(--teal);
-  font-size: 13px;
+  font-size: calc(var(--text-micro) * 1.25);
 }
 .message-main {
   min-width: 0;
@@ -424,20 +435,19 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--text-small);
   font-weight: 600;
   margin-bottom: 10px;
   color: #42504a;
 }
 .message-label .node-id {
-  font:
-    11px Consolas,
-    monospace;
+  font-family: var(--font-mono);
+  font-size: var(--text-micro);
   color: #a2aca6;
   font-weight: 400;
 }
 .message-label .badge {
-  font-size: 10px;
+  font-size: var(--text-micro);
   font-weight: 500;
   color: var(--orange);
   padding: 2px 5px;
@@ -447,7 +457,7 @@ a:focus-visible {
 .message-content {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 14px;
+  font-size: var(--text-body);
   line-height: 1.85;
   color: #303d37;
 }
@@ -463,7 +473,7 @@ a:focus-visible {
   min-height: 15px;
 }
 .message-stats {
-  font-size: 11px;
+  font-size: var(--text-micro);
   color: #a0aaa4;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -481,7 +491,7 @@ a:focus-visible {
   opacity: 1;
 }
 .message-tools button {
-  font-size: 11px;
+  font-size: var(--text-micro);
   color: #86968c;
   border: 0;
   background: none;
@@ -498,7 +508,7 @@ a:focus-visible {
 }
 .reasoning summary {
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--text-micro);
   color: #8b9990;
   list-style: none;
   display: flex;
@@ -511,14 +521,14 @@ a:focus-visible {
 }
 .reasoning summary:before {
   content: "›";
-  font-size: 14px;
+  font-size: 1.25em;
   line-height: 10px;
 }
 .reasoning[open] summary:before {
   content: "⌄";
 }
 .reasoning-text {
-  font-size: 12px;
+  font-size: var(--text-small);
   color: #87948b;
   white-space: pre-wrap;
   line-height: 1.8;
@@ -526,7 +536,7 @@ a:focus-visible {
   overflow-wrap: anywhere;
 }
 .interrupted-note {
-  font-size: 11px;
+  font-size: var(--text-micro);
   color: var(--orange);
   margin-top: 9px;
 }
@@ -536,14 +546,14 @@ a:focus-visible {
   padding: 14px;
   border-radius: 5px;
   color: var(--red);
-  font-size: 13px;
+  font-size: var(--text-control);
   white-space: pre-wrap;
   margin-bottom: 28px;
 }
 .streaming-cursor:after {
   content: "▍";
   color: var(--teal);
-  font-size: 12px;
+  font-size: 0.9em;
   margin-left: 3px;
   animation: blink 1s infinite;
 }
@@ -576,7 +586,7 @@ a:focus-visible {
   outline: 0 !important;
   background: none;
   color: var(--ink);
-  font-size: 14px;
+  font-size: var(--text-body);
   line-height: 1.7;
   display: block;
 }
@@ -590,7 +600,7 @@ a:focus-visible {
   padding: 8px 12px 10px 17px;
 }
 .composer-hint {
-  font-size: 11px;
+  font-size: var(--text-micro);
   color: #a0aaa4;
   display: flex;
   align-items: center;
@@ -598,7 +608,7 @@ a:focus-visible {
 }
 .prompt-indicator {
   color: var(--teal);
-  font-size: 15px;
+  font-size: 1.25em;
 }
 .composer-actions {
   display: flex;
@@ -614,14 +624,14 @@ a:focus-visible {
   color: white;
   border-radius: 5px;
   padding: 7px 11px;
-  font-size: 12px;
+  font-size: var(--text-small);
   transition: background 0.12s;
 }
 .send-button:hover {
   background: var(--teal-dark);
 }
 .send-button span:last-child {
-  font-size: 17px;
+  font-size: 1.5em;
   line-height: 13px;
 }
 .interrupt-button {
@@ -630,12 +640,12 @@ a:focus-visible {
   color: #a56248;
   border-radius: 5px;
   padding: 8px 11px;
-  font-size: 11px;
+  font-size: var(--text-micro);
 }
 .composer-footnote {
   display: flex;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: var(--text-micro);
   color: #a5afa9;
   padding: 9px 3px 0;
 }
@@ -644,7 +654,7 @@ a:focus-visible {
   background: #f0f7f2;
   padding: 10px 14px;
   border-radius: 6px 6px 0 0;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: #54715f;
   margin-bottom: -1px;
   display: flex;
@@ -656,7 +666,7 @@ a:focus-visible {
   border: 0;
   background: none;
   color: var(--teal);
-  font-size: 11px;
+  font-size: var(--text-micro);
 }
 .command-suggestions {
   position: absolute;
@@ -698,7 +708,7 @@ a:focus-visible {
   background: none;
   text-align: left;
   padding: 8px 10px;
-  font-size: 12px;
+  font-size: var(--text-small);
   border-radius: 5px;
   box-shadow: inset 2px 0 0 transparent;
 }
@@ -710,15 +720,14 @@ a:focus-visible {
   box-shadow: inset 2px 0 0 var(--teal);
 }
 .command-suggestion code {
-  font:
-    12px Consolas,
-    monospace;
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
   color: var(--teal);
   min-width: 132px;
 }
 .command-suggestion span {
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--text-micro);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -753,7 +762,7 @@ a:focus-visible {
   border-bottom: 1px solid var(--line);
 }
 .modal-header h2 {
-  font-size: 21px;
+  font-size: var(--text-title);
   letter-spacing: -0.5px;
   font-weight: 550;
   margin: 7px 0 0;
@@ -762,7 +771,7 @@ a:focus-visible {
   background: none;
   border: 0;
   color: var(--muted);
-  font-size: 24px;
+  font-size: 1.5em;
   line-height: 20px;
   padding: 3px;
 }
@@ -772,7 +781,7 @@ a:focus-visible {
 .modal-body {
   padding: 22px 28px;
   overflow-y: auto;
-  font-size: 13px;
+  font-size: var(--text-control);
   line-height: 1.7;
 }
 .modal-footer {
@@ -787,7 +796,7 @@ a:focus-visible {
   background: #fff;
   border-radius: 5px;
   padding: 8px 15px;
-  font-size: 12px;
+  font-size: var(--text-small);
   color: #56675e;
 }
 .button:hover {
@@ -807,10 +816,10 @@ a:focus-visible {
 }
 .button.small {
   padding: 5px 9px;
-  font-size: 11px;
+  font-size: var(--text-micro);
 }
 .modal-description {
-  font-size: 12px;
+  font-size: var(--text-small);
   color: var(--muted);
   margin: 0 0 18px;
 }
@@ -830,7 +839,7 @@ a:focus-visible {
   min-width: 0;
 }
 .list-row-title {
-  font-size: 13px;
+  font-size: var(--text-control);
   color: #405149;
   display: flex;
   gap: 9px;
@@ -840,7 +849,7 @@ a:focus-visible {
   font-weight: 550;
 }
 .list-row-sub {
-  font-size: 11px;
+  font-size: var(--text-micro);
   color: #929f97;
   margin-top: 5px;
   white-space: nowrap;
@@ -848,14 +857,14 @@ a:focus-visible {
   text-overflow: ellipsis;
 }
 .list-row-meta {
-  font-size: 11px;
+  font-size: var(--text-micro);
   color: #96a39b;
   text-align: right;
   white-space: nowrap;
 }
 .current-badge {
   color: var(--teal);
-  font-size: 11px;
+  font-size: var(--text-micro);
   background: var(--teal-soft);
   padding: 2px 5px;
   border-radius: 3px;
@@ -864,7 +873,7 @@ a:focus-visible {
   text-align: center;
   padding: 40px 15px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--text-control);
 }
 .preset-grid {
   display: grid;
@@ -890,21 +899,21 @@ a:focus-visible {
   background: #f5faf7;
 }
 .preset-row .preset-name {
-  font-size: 13px;
+  font-size: var(--text-control);
   font-weight: 600;
   min-width: 130px;
 }
 .preset-row .preset-model {
-  font-size: 12px;
+  font-size: var(--text-small);
   color: #65756b;
   flex: 1;
 }
 .preset-row .preset-provider {
-  font-size: 11px;
+  font-size: var(--text-micro);
   color: var(--muted);
 }
 .tree-list {
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .tree-row {
   display: flex;
@@ -981,7 +990,7 @@ a:focus-visible {
   min-width: 0;
 }
 .tree-role {
-  font-size: 11px;
+  font-size: var(--text-micro);
   color: var(--muted);
   display: inline-block;
   width: 64px;
@@ -1002,12 +1011,12 @@ a:focus-visible {
   justify-content: flex-end;
 }
 .tree-actions .button {
-  font-size: 11px;
+  font-size: var(--text-micro);
   padding: 4px 7px;
   white-space: nowrap;
 }
 .field-label {
-  font-size: 11px;
+  font-size: var(--text-micro);
   font-weight: 600;
   display: block;
   margin: 15px 0 7px;
@@ -1019,7 +1028,7 @@ a:focus-visible {
   border-radius: 5px;
   width: 100%;
   padding: 10px;
-  font-size: 13px;
+  font-size: var(--text-control);
   background: #fff;
   color: var(--ink);
 }
@@ -1029,7 +1038,7 @@ a:focus-visible {
   line-height: 1.7;
 }
 .field-note {
-  font-size: 11px;
+  font-size: var(--text-micro);
   color: var(--muted);
   margin: 7px 0 0;
 }
@@ -1037,7 +1046,7 @@ a:focus-visible {
   display: grid;
   grid-template-columns: 120px 1fr;
   gap: 12px 18px;
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 .params-grid dt {
   color: var(--muted);
@@ -1052,7 +1061,7 @@ a:focus-visible {
   padding-top: 15px;
   margin-top: 4px;
   color: var(--teal);
-  font-size: 11px;
+  font-size: var(--text-micro);
   letter-spacing: 1px;
 }
 .query-panel {
@@ -1075,10 +1084,9 @@ a:focus-visible {
   top: 9px;
 }
 .query-panel pre {
-  font:
-    12px/1.9 "Segoe UI",
-    "Microsoft YaHei",
-    sans-serif;
+  font-family: var(--font-ui);
+  font-size: var(--text-small);
+  line-height: 1.9;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: #4b5e53;
@@ -1102,7 +1110,7 @@ a:focus-visible {
   border-radius: 5px;
   box-shadow: 0 8px 30px #1c382214;
   padding: 12px 15px;
-  font-size: 12px;
+  font-size: var(--text-small);
   line-height: 1.6;
   animation: appear 0.2s ease;
   color: #485d50;
@@ -1145,9 +1153,6 @@ a:focus-visible {
   .transcript-inner {
     max-width: 980px;
   }
-  .message-content {
-    font-size: 14px;
-  }
 }
 @media (max-width: 1000px) {
   .topbar {
@@ -1180,12 +1185,6 @@ a:focus-visible {
   :root {
     --sidebar: 216px;
   }
-  .nav-action {
-    font-size: 12px;
-  }
-  .brand {
-    font-size: 18px;
-  }
   .message {
     gap: 10px;
   }
@@ -1194,13 +1193,16 @@ a:focus-visible {
     height: 26px;
   }
   .top-status {
-    font-size: 11px;
+    font-size: var(--text-micro);
   }
   .session-heading strong {
-    font-size: 13px;
+    font-size: var(--text-control);
   }
 }
 @media (max-width: 720px) {
+  :root {
+    --text-brand: 16px;
+  }
   .topbar {
     height: 65px;
     padding: 0 16px;
@@ -1208,16 +1210,13 @@ a:focus-visible {
   }
   .brand {
     width: auto;
-    font-size: 16px;
   }
   .brand small {
-    font-size: 10px;
     letter-spacing: 1.3px;
   }
   .brand-mark {
     width: 27px;
     height: 27px;
-    font-size: 19px;
     border-radius: 7px;
   }
   .session-heading {
@@ -1225,7 +1224,6 @@ a:focus-visible {
   }
   .top-status {
     margin-left: auto;
-    font-size: 11px;
     gap: 5px;
   }
   .top-status .divider {
@@ -1271,11 +1269,10 @@ a:focus-visible {
     white-space: nowrap;
     padding: 8px 10px;
     min-height: 40px;
-    font-size: 11px;
+    font-size: var(--text-micro);
     gap: 5px;
   }
   .nav-action .icon {
-    font-size: 17px;
     width: 15px;
   }
   .nav-action kbd,
@@ -1291,7 +1288,6 @@ a:focus-visible {
   .conversation-meta {
     height: 42px;
     padding: 0 18px;
-    font-size: 11px;
   }
   .transcript {
     padding-top: 12px;
@@ -1308,16 +1304,11 @@ a:focus-visible {
   .message-role {
     width: 24px;
     height: 24px;
-    font-size: 11px;
-  }
-  .message-content {
-    font-size: 14px;
   }
   .message-tools {
     gap: 5px;
   }
   .message-tools button {
-    font-size: 11px;
     padding: 5px 6px;
   }
   .message-footer {
@@ -1337,21 +1328,14 @@ a:focus-visible {
     padding: 0 12px 10px;
   }
   .composer textarea {
-    font-size: 14px;
     padding: 13px 13px 5px;
     min-height: 50px;
-  }
-  .composer-hint {
-    font-size: 10px;
   }
   .composer-hint #composer-hint {
     max-width: 180px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .composer-footnote {
-    font-size: 10px;
   }
   .composer-bottom {
     padding: 6px 8px 8px 12px;
@@ -1371,12 +1355,11 @@ a:focus-visible {
     margin-top: 9vh;
   }
   .welcome h1 {
-    font-size: 27px;
+    font-size: var(--text-display-sm);
   }
   .welcome-hints {
     gap: 10px;
     flex-wrap: wrap;
-    font-size: 11px;
   }
   .modal-backdrop {
     padding: 0;
@@ -1392,9 +1375,6 @@ a:focus-visible {
   .modal-header {
     padding: 21px 20px 17px;
   }
-  .modal-header h2 {
-    font-size: 20px;
-  }
   .modal-body {
     padding: 18px 20px;
   }
@@ -1405,9 +1385,6 @@ a:focus-visible {
     gap: 8px;
     align-items: flex-start;
     flex-wrap: wrap;
-  }
-  .list-row-meta {
-    font-size: 10px;
   }
   .list-row .button {
     margin-left: auto;
