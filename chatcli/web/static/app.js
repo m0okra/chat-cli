@@ -185,7 +185,6 @@
     const main = el('div', { class: 'message-main' });
     const label = el('div', { class: 'message-label' }, [role === 'user' ? '你' : '助手']);
     if (message.id) label.append(el('span', { class: 'node-id', text: `#${message.id}` }));
-    if (message.edited) label.append(el('span', { class: 'badge', text: '已编辑' }));
     if (isStreaming) label.append(el('span', { class: 'badge', text: phaseText[state.generation.phase] || '生成中' }));
     main.append(label);
     const reasoning = isStreaming ? state.generation.reasoning : message.reasoning;

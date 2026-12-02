@@ -128,7 +128,7 @@
 
 | token | 浅色 | 深色 | 用途 |
 | --- | --- | --- | --- |
-| `--warn` / `--warn-ink` | `#b97841` / `#a56248` | `#d29a64` / `#d29577` | `已编辑`徽标、`本轮已中断`、warning Toast |
+| `--warn` / `--warn-ink` | `#b97841` / `#a56248` | `#d29a64` / `#d29577` | `生成中`徽标、`本轮已中断`、warning Toast |
 | `--warn-line` / `--warn-line-soft` | `#e3c7bb` / `#e9dccc` | `#4a3327` / `#4a3a22` | 中断按钮描边、徽标描边 |
 | `--warn-bg` | `#fff8f5` | `#241a16` | 中断按钮底 |
 | `--danger` / `--danger-line` / `--danger-bg` | `#b65252` / `#f0dede` / `#fff9f8` | `#e07a7a` / `#462a2a` / `#241818` | 错误块、断开状态、danger 按钮 |
