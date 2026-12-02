@@ -13,6 +13,7 @@
   };
   let clientId = sessionStorage.getItem('chatcli.client_id');
   let state = null, source = null, syncing = false, actionPending = false;
+  const pendingActions = new Map();
   let streaming = null, streamedEntry = null, modalKind = null, editing = null;
   let suggestions = [], suggestionIndex = 0;
   const operationId = () => globalThis.crypto.randomUUID();
@@ -117,6 +118,12 @@
     const distance = old.scrollHeight - old.scrollTop - old.clientHeight;
     const wasAtBottom = distance < 90;
     const oldTop = old.scrollTop;
+    const previousCount = Number(old.dataset.count || 0);
+    const previousSession = old.dataset.session || '';
+    const messageCount = state.session.entries.length;
+    // 初次加载、切换会话、新消息到达时跟随到底部；用户主动上翻时才保留位置。
+    const followBottom = !old.dataset.rendered || previousSession !== state.session.id
+      || wasAtBottom || messageCount !== previousCount || state.generation.active;
     const wrapper = el('div', { class: 'transcript-inner' });
     if (!state.session.entries.length && !state.generation.active) {
       wrapper.append($('welcome'));
@@ -131,8 +138,15 @@
       }
     }
     ui.transcript.replaceChildren(wrapper);
+    ui.transcript.dataset.rendered = '1';
+    ui.transcript.dataset.count = String(messageCount);
+    ui.transcript.dataset.session = state.session.id;
+    const target = followBottom && !preserveScroll ? ui.transcript.scrollHeight : oldTop;
+    ui.transcript.scrollTop = target;
+    // 字体/折叠思考块可能在下一帧改变高度，再定位一次确保最后一条不被输入框压住。
     requestAnimationFrame(() => {
-      ui.transcript.scrollTop = wasAtBottom && !preserveScroll ? ui.transcript.scrollHeight : oldTop;
+      ui.transcript.scrollTop = followBottom && !preserveScroll
+        ? ui.transcript.scrollHeight : oldTop;
     });
     renderLocal();
   }
@@ -209,34 +223,48 @@
     if (actionPending && !options.background) return null;
     if (!options.background) actionPending = true;
     updateBusy();
+    const opId = operationId();
+    let settled = false;
+    let settle;
+    const outcome = new Promise(resolve => {
+      settle = data => {
+        if (settled) return;
+        settled = true;
+        const entry = pendingActions.get(opId);
+        if (entry) clearTimeout(entry.timer);
+        pendingActions.delete(opId);
+        resolve(data);
+      };
+    });
+    // 动作在主线程执行，真正结果经 SSE 回来；HTTP 202 只是受理回执。
+    const timer = setTimeout(() => settle({
+      ok: false, status: 504, kind: 'timeout',
+      message: '操作结果未送达；页面状态可能已变化，请刷新后确认。',
+    }), 10000);
+    pendingActions.set(opId, { settle, timer, name });
     try {
       const { response, data } = await api('/api/actions', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ client_id: clientId, action: name, operation_id: operationId(), payload }),
+        body: JSON.stringify({ client_id: clientId, action: name, operation_id: opId, payload }),
       });
-      if (!response.ok || !data.ok) {
-        toast(data.message || '操作未执行', response.status === 409 ? 'warning' : 'error');
-        if (data.kind === 'stale') { closeModal(); await sync(); }
+      if (!response.ok || !data.ok || data.kind !== 'accepted') {
+        // 忙冲突/版本过期等立即拒绝，或服务端同步执行时的兜底回包。
+        settle(data);
+      }
+      const result = await outcome;
+      if (!result || !result.ok) {
+        if (result) {
+          toast(result.message || '操作未执行', result.status === 409 ? 'warning' : 'error');
+          if (result.kind === 'stale') { closeModal(); await sync(); }
+          if (result.kind === 'timeout') await sync();
+        }
         return null;
       }
-      if (data.kind === 'query') showQuery(data.text);
-      else if (data.kind === 'panel') {
-        if (data.panel === 'resume') showResume(data.sessions || []);
-        else if (data.panel === 'preset') showPresets();
-        else if (data.panel === 'tree') showTree();
-        else if (data.panel === 'edit') showTree(true);
-      } else if (data.kind === 'local_context') {
-        await sync();
-        if (data.prefill !== undefined) { ui.input.value = data.prefill; resizeInput(); ui.input.focus(); }
-        if (data.edit) { editing = { ...data.edit }; showEditModal(); }
-      } else if (data.kind === 'export') toast(data.message, 'info', 8000);
-      else if (data.kind === 'process_exit') { setConnection(false, '进程已退出'); closeModal(); }
-      else if (name !== 'edit_preview' && data.message && !['message_started', 'accepted', 'branch_replaced', 'settings_changed', 'session_replaced', 'edit_committed'].includes(data.kind)) {
-        toast(data.message);
-      }
+      await handleResult(name, result);
       if (!['send', 'edit_preview', 'interrupt', 'branch_prefill', 'edit_begin'].includes(name)) scheduleSync(70);
-      return data;
+      return result;
     } catch (error) {
+      settle(null);
       toast(`无法提交操作：${error.message}。页面不会自动重试发送。`, 'error');
       return null;
     } finally {
@@ -245,10 +273,35 @@
     }
   }
 
+  async function handleResult(name, data) {
+    if (data.kind === 'query') {
+      if (data.query === 'system') showSystemModal(data.text);
+      else showQuery(data.text);
+    }
+    else if (data.kind === 'panel') {
+      if (data.panel === 'resume') showResume(data.sessions || []);
+      else if (data.panel === 'preset') showPresets();
+      else if (data.panel === 'tree') showTree();
+      else if (data.panel === 'edit') showTree(true);
+    } else if (data.kind === 'local_context') {
+      await sync();
+      if (data.prefill !== undefined) {
+        ui.input.value = data.prefill;
+        resizeInput();
+        ui.input.focus();
+      }
+      if (data.edit) { editing = { ...data.edit }; showEditModal(); }
+    } else if (data.kind === 'export') toast(data.message, 'info', 8000);
+    else if (data.kind === 'process_exit') { setConnection(false, '进程已退出'); closeModal(); }
+    else if (name !== 'edit_preview' && data.message && !['message_started', 'accepted', 'branch_replaced', 'settings_changed', 'session_replaced', 'edit_committed'].includes(data.kind)) {
+      toast(data.message);
+    }
+  }
+
   function connectEvents() {
     source?.close();
     // EventSource 原生发送 Last-Event-ID；没有初始 ID 时服务端要求快照。
-    source = new EventSource('/api/events');
+    source = new EventSource(`/api/events?client_id=${encodeURIComponent(clientId)}`);
     source.onopen = () => { setConnection(true, '已连接'); };
     source.onerror = () => { setConnection(false, '正在重连…'); };
     const rebuildTypes = ['session_replaced', 'branch_replaced', 'settings_changed', 'message_finished', 'generation_status'];
@@ -284,8 +337,14 @@
     });
     source.addEventListener('operation_result', event => {
       const data = JSON.parse(event.data);
-      if (data.client_id !== clientId && data.kind !== 'query' && ['error', 'busy', 'stale'].includes(data.kind)) toast(data.message, 'warning');
+      const pending = pendingActions.get(data.operation_id);
+      if (pending && data.client_id === clientId) {
+        // 只把结果交还给发起它的标签页；其他标签页只同步共享状态。
+        pending.settle(data);
+        return;
+      }
       if (data.shared) scheduleSync();
+      if (data.client_id !== clientId && ['error', 'busy', 'stale'].includes(data.kind)) toast(data.message, 'warning');
     });
     source.addEventListener('notice', event => {
       const data = JSON.parse(event.data);
@@ -359,7 +418,8 @@
     const add = (label, value) => values.append(el('dt', { text: label }), el('dd', { text: value }));
     values.append(el('div', { class: 'params-section', text: '当前配置' }));
     add('模型', p.model); add('Base URL', p.base_url || '(空)'); add('API key', p.api_key_set ? '已设置（密钥不会发送到网页）' : '(空)');
-    add('max_tokens', p.max_tokens); add('思考配置', JSON.stringify(p.thinking_config));
+    add('max_tokens', p.max_tokens);
+    add('思考配置', Object.entries(p.thinking_config).map(([key, value]) => `${key}=${value === null ? '不干预' : value}`).join(' · '));
     values.append(el('div', { class: 'params-section', text: '采样参数' }));
     for (const [name, value] of Object.entries(p.sampling)) add(name, `${value}${p.sampling_sent.includes(name) ? '' : '（provider 不发送）'}`);
     ui.modalBody.append(el('p', { class: 'modal-description', text: '预设文件只保存在服务端 presets/ 目录。网页只能切换，不会暴露或编辑密钥。' }), grid, values);
@@ -379,7 +439,7 @@
         if (node.editable) tools.append(button('编辑', () => beginEdit(node.id), 'button small'));
       } else if (node.editable) tools.append(button('编辑', () => beginEdit(node.id), 'button small'));
       list.append(el('div', { class: `tree-row${node.active ? ' active' : ''}${node.current ? ' current' : ''}`, style: { '--depth': Math.min(node.depth, 8) } }, [
-        el('div', { class: 'tree-text' }, [el('span', { class: 'tree-role', text: `#${node.id} ${node.role}` }), el('span', { class: 'tree-preview', text: short(node.content) })]), tools,
+        el('div', { class: 'tree-text' }, [el('span', { class: 'tree-role', text: `#${node.id} ${node.role}` }), el('span', { class: 'tree-preview', title: node.content || '', text: short(node.content) })]), tools,
       ]));
     }
     ui.modalBody.append(list);
@@ -422,9 +482,15 @@
     $('edit-text').focus();
   }
   function showSystem() {
-    if (!state) return;
+    // 系统提示词属于私有查询，必须走 /system 动作，不能从共享快照读取。
+    action('command', { text: '/system' });
+  }
+  function showSystemModal(text) {
     openModal('系统提示词', 'system');
-    ui.modalBody.append(el('p', { class: 'modal-description', text: `${state.session.system_prompt_chars} 字 · ${state.session.prompt_status}。会话始终使用这里的存档版本。` }), el('div', { class: 'field-note', style: { whiteSpace: 'pre-wrap', color: '#4c5e53', maxHeight: '40vh', overflow: 'auto' }, text: state.session.system_prompt }));
+    ui.modalBody.append(
+      el('p', { class: 'modal-description', text: `${String(text || '').length} 字 · 仅本页显示。会话始终使用存档版本。` }),
+      el('div', { class: 'field-note', style: { whiteSpace: 'pre-wrap', color: '#4c5e53', maxHeight: '40vh', overflow: 'auto' }, text: text || '(空)' }),
+    );
     ui.modalFooter.append(button('使用本机文件更换提示词', () => showSetPrompt(), 'button primary'));
     ui.modalFooter.classList.remove('hidden');
   }

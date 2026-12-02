@@ -30,6 +30,7 @@ from .input import InputReader, Key, Mouse, Paste, classify
 from .panel import Panel
 from .terminal import ProcessTerminal, Terminal
 from .transcript import BlockEntry, MessageEntry, NoticeEntry, Transcript, replay_entries
+from .output_guard import BackgroundOutputGuard
 from . import clipboard
 
 import os
@@ -183,6 +184,16 @@ class TuiUI:
     def run(self, handler: Callable[[HighLevel], None], on_tick: Callable[[], None] | None = None) -> None:
         self._handler = handler
         self.running = True
+        # 备用屏幕由 TUI 独占：Web 服务/日志/未捕获异常直接 print 会把
+        # 输入框顶掉。所有非终端输出都收集成 notice。
+        output_guard = BackgroundOutputGuard(self)
+        output_guard.install()
+        try:
+            self._loop(on_tick)
+        finally:
+            output_guard.restore()
+
+    def _loop(self, on_tick: Callable[[], None] | None = None) -> None:
         last = time.monotonic()
         while self.running:
             started = time.monotonic()

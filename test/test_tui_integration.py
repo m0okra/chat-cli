@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import main as entry  # noqa: E402
 from chatcli import api, config, presets  # noqa: E402
 from chatcli.commands import ChatState  # noqa: E402
+from chatcli.control import SessionController  # noqa: E402
 from chatcli.sessions import Session, load_session  # noqa: E402
 from chatcli.tui import adapter  # noqa: E402
 from chatcli.tui.input import Key  # noqa: E402
@@ -439,6 +440,15 @@ class RunTuiIntegrationTests(unittest.TestCase):
             entry["message"]["content"] for entry in loaded.entries
             if entry.get("type") == "message"
         ]
+
+    def test_web_url_is_shown_inside_the_tui(self) -> None:
+        """启动 URL 不能只打印在备用屏幕前的普通屏上，否则用户看不到。"""
+        state = ChatState(new_session())
+        controller = SessionController(state)
+        controller.web_url = "http://127.0.0.1:8765/"
+        with self._patch():
+            entry.run_tui(state, controller=controller)
+        self.assertIn("http://127.0.0.1:8765/", "\n".join(self.term.screen_lines()))
 
     def test_esc_opens_the_tree_panel(self) -> None:
         """回归：Esc 曾经只弹一句“暂未接入”，根本没走 /tree。

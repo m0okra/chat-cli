@@ -8,13 +8,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import queue
 import threading
 import time
 from pathlib import Path
 
 from flask import Flask, Response, jsonify, request
-from werkzeug.serving import make_server
+from werkzeug.serving import WSGIRequestHandler, make_server
 
 from ..control import Action, SessionController
 
@@ -22,9 +23,52 @@ from ..control import Action, SessionController
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
+class _QuietRequestHandler(WSGIRequestHandler):
+    """不向 stderr 打访问日志；TUI 的备用屏幕不接受任何直接写入。"""
+
+    def log(self, type, message, *args) -> None:  # noqa: A002 - Werkzeug 的签名
+        return None
+
+    def log_error(self, format, *args) -> None:  # noqa: A002
+        return None
+
+    def log_message(self, format, *args) -> None:  # noqa: A002
+        return None
+
+
+class _ForwardLogHandler(logging.Handler):
+    """把 Flask 的应用日志转成共享通知，不落到终端。"""
+
+    def __init__(self, controller: SessionController) -> None:
+        super().__init__(logging.WARNING)
+        self.controller = controller
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = record.getMessage()
+            if record.exc_info and record.exc_info[1] is not None:
+                exc = record.exc_info[1]
+                message += f" · {type(exc).__name__}: {exc}"
+            level = "error" if record.levelno >= logging.ERROR else "warning"
+            self.controller.notify_background(f"[WebUI] {message}", level=level)
+        except Exception:
+            # 日志通道本身不能反过来制造异常或写终端。
+            pass
+
+
 def create_app(controller: SessionController, web_server=None) -> Flask:
     app = Flask(__name__, static_folder=None)
     app.config["web_server"] = web_server
+    # Flask 默认 lastResort handler 会直接写 stderr；统一改走控制器通知。
+    app.logger.handlers.clear()
+    app.logger.propagate = False
+    app.logger.setLevel(logging.WARNING)
+    app.logger.addHandler(_ForwardLogHandler(controller))
+    werkzeug_logger = logging.getLogger("werkzeug")
+    werkzeug_logger.handlers.clear()
+    werkzeug_logger.addHandler(logging.NullHandler())
+    werkzeug_logger.propagate = False
+    werkzeug_logger.setLevel(logging.CRITICAL)
 
     @app.after_request
     def no_store(response):
@@ -92,7 +136,8 @@ def create_app(controller: SessionController, web_server=None) -> Flask:
         except (TypeError, ValueError):
             last_event_id = 0
         server: WebServer | None = app.config["web_server"]
-        token, outbox, _replay = controller.bus.subscribe(last_event_id)
+        client_id = request.args.get("client_id") or None
+        token, outbox, _replay = controller.bus.subscribe(last_event_id, client_id=client_id)
 
         def stream():
             try:
@@ -130,7 +175,9 @@ class WebServer:
         self.error: BaseException | None = None
         self.app = create_app(controller, web_server=self)
         controller.bind_web_server(self)
-        self._server = make_server(host, port, self.app, threaded=True)
+        self._server = make_server(
+            host, port, self.app, threaded=True, request_handler=_QuietRequestHandler
+        )
         self._thread = threading.Thread(target=self._serve, name="webui-server", daemon=True)
 
     def _serve(self) -> None:
@@ -140,7 +187,9 @@ class WebServer:
             self.error = exc
             self.stopped.set()
             self.controller.publish("web_server_stopped", {"message": f"Web 服务异常退出：{exc}"})
-            print(f"[WebUI 已停止] {exc}", flush=True)
+            self.controller.notify_background(
+                f"[WebUI 已停止] {type(exc).__name__}: {exc}", level="error"
+            )
 
     def start(self) -> None:
         self._thread.start()

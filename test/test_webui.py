@@ -8,7 +8,7 @@ import json
 import sys
 import threading
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -138,6 +138,21 @@ class WebUITestBase(unittest.TestCase):
         self.assertIsNone(forked["parentId"])
         self.assertIsNone(self.controller.snapshot(self.client)["local"]["pending_parent"])
 
+    def test_pending_branch_is_rejected_after_shared_branch_changes(self):
+        other = self.controller.new_client()
+        self.act("send", {"text": "原始问题"})
+        self.controller.drain_until_idle()
+        self.act("branch_prefill", {"node_id": "1", "base_version": self.controller.version})
+        # 另一端正常续聊，共享 leaf 与版本都前进了；旧待分叉点必须失效。
+        self.act("send", {"text": "另一端的续聊"}, client=other)
+        self.controller.drain_until_idle()
+        result = self.act("send", {"text": "不应写入"})
+        self.assertEqual(result.status, 409)
+        self.assertEqual(result.kind, "stale")
+        self.assertFalse(self.controller.snapshot(self.client)["local"]["branch_pending"])
+        contents = [e["message"].get("content") for e in self.controller.state.session.entries if e.get("type") == "message"]
+        self.assertNotIn("不应写入", contents)
+
     def test_edit_copies_descendants_and_rejects_stale_version(self):
         self.act("send", {"text": "原始问题"})
         self.controller.drain_until_idle()
@@ -162,6 +177,56 @@ class WebUITestBase(unittest.TestCase):
         self.assertNotIn("/exit", self.output.getvalue())
         self.assertTrue(any(e["type"] == "operation_result" for e in self.controller.bus.after(0)))
         self.assertNotIn("query", self.controller.snapshot(self.client))
+
+    def test_plain_web_reads_stdin_in_background_and_still_lands_messages(self):
+        old_stdin = sys.stdin
+        sys.stdin = io.StringIO("终端问题\n/exit\n")
+        try:
+            entry.run_plain_web(self.controller)
+        finally:
+            sys.stdin = old_stdin
+        messages = [
+            entry["message"]["content"]
+            for entry in self.controller.state.session.path_entries()
+            if entry.get("type") == "message"
+        ]
+        self.assertEqual(messages, ["终端问题", "你好，世界"])
+        self.assertFalse(self.controller.state.running)
+        self.assertNotIn("[回答] 终端问题", self.output.getvalue())
+
+    def test_web_help_and_command_hints_avoid_tui_only_wording(self):
+        result = self.act("command", {"text": "/help"})
+        self.assertEqual(result.kind, "query")
+        self.assertIn("退出整个进程", result.data["text"])
+        self.assertNotIn("仅 TUI", result.data["text"])
+        descriptions = [c["description"] for c in self.controller.snapshot(self.client)["commands"]]
+        self.assertFalse(any("仅 TUI" in text or "Ctrl+P" in text for text in descriptions))
+        self.assertIn("退出整个进程", descriptions)
+
+    def test_private_query_is_not_broadcast(self):
+        other = self.controller.new_client()
+        bus = self.controller.bus
+        token_a, out_a, _ = bus.subscribe(bus.sequence, client_id=self.client)
+        token_b, out_b, _ = bus.subscribe(bus.sequence, client_id=other)
+        try:
+            # 首次订阅（序号为 0）会先要求快照；清掉这条基础设施事件再断言私有结果。
+            while not out_a.empty():
+                out_a.get_nowait()
+            while not out_b.empty():
+                out_b.get_nowait()
+            result = self.act("command", {"text": "/system"})
+            self.assertIn("测试提示词", result.data["text"])
+            received = []
+            while not out_a.empty():
+                received.append(out_a.get_nowait())
+            self.assertTrue(any(e["type"] == "operation_result" for e in received))
+            self.assertTrue(out_b.empty())
+            snapshot = self.controller.snapshot(other)
+            self.assertNotIn("system_prompt", snapshot["session"])
+            self.assertNotIn("测试提示词", json.dumps(snapshot, ensure_ascii=False))
+        finally:
+            bus.unsubscribe(token_a)
+            bus.unsubscribe(token_b)
 
     def test_new_resume_preset_and_thinking_share_state(self):
         self.act("send", {"text": "旧会话"})
@@ -217,9 +282,11 @@ class WebUITestBase(unittest.TestCase):
         self.assertTrue(args.webui)
         self.assertEqual(args.webui_port, 9000)
         with self.assertRaises(SystemExit):
-            entry.parse_args(["--webui-port", "9000"])
+            with redirect_stderr(io.StringIO()):
+                entry.parse_args(["--webui-port", "9000"])
         with self.assertRaises(SystemExit):
-            entry.parse_args(["--webui", "--webui-port", "0"])
+            with redirect_stderr(io.StringIO()):
+                entry.parse_args(["--webui", "--webui-port", "0"])
         self.assertEqual(entry.parse_args([]).webui_port, None)
 
 
@@ -238,6 +305,7 @@ class FlaskAPITests(WebUITestBase):
         response = self.http.get("/api/state?new_client=1")
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("secret-key", response.get_data(as_text=True))
+        self.assertNotIn('"system_prompt":', response.get_data(as_text=True))
         self.assertIn("no-store", response.headers["Cache-Control"])
 
     def test_post_action_and_validation(self):
@@ -249,6 +317,13 @@ class FlaskAPITests(WebUITestBase):
         self.assertIn((self.client, "help-1"), self.controller._operations)
         self.assertEqual(self.http.post("/api/actions", json={"client_id": self.client, "action": "command", "payload": []}).status_code, 400)
         self.assertEqual(self.http.post("/api/actions", json={"client_id": "invalid", "action": "new", "payload": {}}).status_code, 400)
+
+    def test_flask_error_log_goes_to_notice_not_stderr(self):
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            self.app.logger.error("boom")
+        self.assertEqual(errors.getvalue(), "")
+        self.assertIn("[WebUI] boom", self.output.getvalue())
 
     def test_sse_initial_snapshot_and_live_delta(self):
         response = self.http.get("/api/events", buffered=False)
@@ -275,6 +350,33 @@ class FlaskAPITests(WebUITestBase):
         self.http.post("/api/actions", json={"client_id": self.client, "action": "command", "payload": {"text": "/exit"}})
         self.pump()
         self.assertFalse(self.controller.state.running)
+
+
+class WebServerLoggingTests(WebUITestBase):
+    def test_request_logs_are_silent_and_stderr_is_clean(self):
+        import socket
+
+        import requests
+
+        from chatcli.web.server import WebServer
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        errors = io.StringIO()
+        with redirect_stderr(errors):
+            server = WebServer(self.controller, port=port)
+            server.start()
+            try:
+                state = requests.get(f"{server.url}api/state?new_client=1", timeout=5)
+                page = requests.get(server.url, timeout=5)
+            finally:
+                server.stop()
+        self.assertEqual(state.status_code, 200)
+        self.assertEqual(page.status_code, 200)
+        # Werkzeug 访问日志、Flask 启动提示都不能落到 stderr / stdout。
+        self.assertEqual(errors.getvalue(), "")
+        self.assertEqual(self.output.getvalue(), "")
 
 
 if __name__ == "__main__":

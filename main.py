@@ -20,6 +20,9 @@
   放进输入区，**发送时**才从它的父节点分叉；/edit 在 TUI 里直接编辑历史消息并复制新分支
 - 界面：终端是 TTY 时进全屏（自持视口、滚动条、鼠标选区、右键粘贴）；非 TTY 或 --plain
   自动降级为逐行打印的行模式（也是全部单元测试走的路）
+- WebUI：仅 --webui 开启，默认 127.0.0.1:8765；TUI 与网页共用 SessionController，
+  网页动作排入主线程队列，流式增量经 SSE 广播；--plain 时 stdin 由后台线程读取，
+  stdin EOF 不会结束进程。Web 服务日志不会直接写终端，而是变成 TUI 通知。
 - /export 把当前分支的对话（正文，不含思考）导出成 exports/<会话文件主干>.md
 - 命令：/exit /tree /edit /export /new /clone /set-prompt /resume /session /system /params
   /preset /think /show-reasoning /help
@@ -162,24 +165,62 @@ def apply_branch(state: ChatState) -> None:
 
 
 def run_plain_web(controller) -> None:
-    """开启 Web 的 plain 模式：浏览器生成期间 stdin 不阻塞共享状态。"""
+    """开启 Web 的 plain 模式：stdin 由后台线程读取，主线程持续泵控制器。
+
+    阻塞式 ``input()`` 会让浏览器发来的动作排在队列里无人执行，所以这里
+    只让读线程负责收行；动作执行与落盘仍留在主线程。
+    """
+    import queue
+    import sys
+    import threading
     import time
+
     from chatcli.control import Action
-    while controller.state.running:
-        controller.pump()
+
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def reader() -> None:
         try:
-            user_input = input(console.colorize("你 > ", console.GREEN)).strip()
-        except (KeyboardInterrupt, EOFError):
-            print()
-            break
-        if not user_input:
-            user_input = (ui.current().consume_prefill() or "").strip()
-        if user_input:
-            controller.submit(Action("send", {"text": user_input}, "terminal", async_request=True))
-            # 一轮进行中不能阻塞在下一次 input()：Web 仍可查看、中断并同步。
-            while controller.state.running and controller.busy:
-                controller.pump()
+            while True:
+                line = sys.stdin.readline()
+                if line == "":
+                    break
+                lines.put(line.rstrip("\r\n"))
+        finally:
+            lines.put(None)
+
+    threading.Thread(target=reader, name="stdin-reader", daemon=True).start()
+    prompt_shown = False
+    last_event = controller.bus.sequence
+    try:
+        while controller.state.running:
+            controller.pump()
+            # 任何后台输出（Web 通知/流式）都会推进事件序号：旧提示已被打断。
+            if controller.bus.sequence != last_event:
+                last_event = controller.bus.sequence
+                prompt_shown = False
+            if controller.busy:
                 time.sleep(0.01)
+                continue
+            try:
+                user_input = lines.get_nowait()
+            except queue.Empty:
+                if not prompt_shown:
+                    print(console.colorize("你 > ", console.GREEN), end="", flush=True)
+                    prompt_shown = True
+                time.sleep(0.02)
+                continue
+            prompt_shown = False
+            if user_input is None:
+                print()
+                break
+            text = user_input.strip()
+            if not text:
+                text = (ui.current().consume_prefill() or "").strip()
+            if text:
+                controller.submit(Action("send", {"text": text}, "terminal", async_request=True))
+    except KeyboardInterrupt:
+        print()
     controller.pump()
 
 
@@ -273,7 +314,9 @@ def run_tui(state: ChatState, is_new: bool = False, controller=None) -> None:
         elif isinstance(event, CancelEdit):
             name = "edit_cancel"
         elif isinstance(event, EditSubmit):
-            name, payload = "edit_commit", {"text": event.text}
+            # 终端编辑在主线程内立即执行；提交带当前版本，供控制器做一次
+            # 与 Web 动作相同的陈旧性校验（若队列前面已有 Web 变更会被拒）。
+            name, payload = "edit_commit", {"text": event.text, "base_version": controller.version}
         elif isinstance(event, ToggleTree):
             name, payload = "command", {"text": "/tree"}
         elif isinstance(event, Submit):
@@ -295,6 +338,8 @@ def run_tui(state: ChatState, is_new: bool = False, controller=None) -> None:
 
     try:
         print_header(controller.state.session, is_new)
+        if controller.web_url:
+            ui.current().notice(f"[WebUI] {controller.web_url}", console.CYAN)
         tui.run(handle, on_tick=on_tick)
     finally:
         controller.stop()

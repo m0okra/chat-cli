@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import api, config, console, edit, presets, providers, ui
-from .commands import COMMAND_HINTS, HELP_TEXT, ChatState
+from .commands import COMMAND_HINTS, ChatState
 from .export import write_branch_markdown
 from .session_info import context_info, count_branches, prompt_status, session_tokens
 from .sessions import Session, SessionError, find_session_by_prefix, fmt_iso, load_session, node_label, session_files, session_meta
@@ -34,6 +34,43 @@ BUSY_MUTATIONS = {
 }
 VERSIONED_ACTIONS = {"branch_select", "branch_prefill", "edit_begin", "edit_commit"}
 QUERY_COMMANDS = {"/help", "/params", "/system", "/session", "/preset"}
+
+# WebUI 不应看到 TUI 专属键位/限制（如“仅全屏 TUI”）。
+WEB_COMMAND_HINTS: list[tuple[str, str]] = [
+    ("/exit", "退出整个进程"),
+    ("/tree", "打开会话树，或 /tree <编号> 直接切换"),
+    ("/edit", "编辑历史消息并创建新分支"),
+    ("/export", "导出当前分支为 Markdown"),
+    ("/new", "新开会话"),
+    ("/clone", "复制当前分支为新会话"),
+    ("/set-prompt", "换提示词并复制为新会话"),
+    ("/resume", "打开恢复会话面板"),
+    ("/session", "查看当前会话信息"),
+    ("/system", "查看系统提示词"),
+    ("/params", "查看当前 preset 与采样"),
+    ("/preset", "切换预设；无参数时打开面板"),
+    ("/think", "模型思考开关 on|off"),
+    ("/show-reasoning", "显示/隐藏思考内容 on|off"),
+    ("/help", "显示本帮助"),
+]
+
+WEB_HELP_TEXT = """\
+/exit            退出整个进程
+/tree [编号]     打开会话树；给编号直接切换，选 user 则预填原文并等待发送分叉
+/edit [编号]     编辑历史消息并创建新分支；不给编号打开选择器
+/export          把当前分支导出为 Markdown（正文，不含思考）
+/new             新开一个会话（当前会话保留，可 /resume 找回）
+/clone           把当前分支复制成新会话
+/set-prompt <本机路径> 换提示词并整份复制成新会话
+/resume [id]     不带参数打开恢复面板；给会话 id 直接恢复
+/session         查看当前会话信息（仅本页显示）
+/system          查看本会话存档的系统提示词（仅本页显示）
+/params          查看当前 preset 与生效采样（仅本页显示）
+/preset [文件名] 切换模型预设；不带参数打开预设面板
+/think on|off    模型思考开关（会话级，随会话存档）
+/show-reasoning on|off 是否显示思考内容（仅本进程）
+/help            显示本帮助（仅本页显示）
+"""
 
 
 @dataclass
@@ -71,7 +108,7 @@ class EventBus:
         self._events: deque[dict[str, Any]] = deque(maxlen=history)
         self._sequence = 0
         self._condition = threading.Condition()
-        self._subscribers: dict[int, queue.Queue] = {}
+        self._subscribers: dict[int, dict[str, Any]] = {}
         self._next_subscriber = 1
         self._subscriber_queue = subscriber_queue
 
@@ -80,7 +117,10 @@ class EventBus:
         with self._condition:
             return self._sequence
 
-    def publish(self, kind: str, data: dict[str, Any] | None = None, *, version: int = 0) -> int:
+    def publish(
+        self, kind: str, data: dict[str, Any] | None = None, *, version: int = 0,
+        only_client: str | None = None,
+    ) -> int:
         with self._condition:
             self._sequence += 1
             event = {
@@ -88,9 +128,13 @@ class EventBus:
                 "type": kind,
                 "version": version,
                 "data": data or {},
+                "only_client": only_client,
             }
             self._events.append(event)
-            for outbox in self._subscribers.values():
+            for subscriber in self._subscribers.values():
+                if only_client is not None and subscriber["client_id"] != only_client:
+                    continue
+                outbox = subscriber["queue"]
                 if outbox.full():
                     # 某标签页长期不消费：丢弃它尚未读的事件并给出显式重同步信号，
                     # 不能用全局事件总线为坏连接做无限内存背书。
@@ -124,19 +168,20 @@ class EventBus:
                 }]
             return [copy.deepcopy(event) for event in self._events if event["id"] > last_event_id]
 
-    def subscribe(self, last_event_id: int = 0) -> tuple[int, queue.Queue, bool]:
+    def subscribe(self, last_event_id: int = 0, *, client_id: str | None = None) -> tuple[int, queue.Queue, bool]:
         outbox: queue.Queue = queue.Queue(maxsize=self._subscriber_queue)
         with self._condition:
             token = self._next_subscriber
             self._next_subscriber += 1
-            self._subscribers[token] = outbox
+            self._subscribers[token] = {"queue": outbox, "client_id": client_id}
             oldest = self._events[0]["id"] if self._events else self._sequence + 1
             replay = bool(last_event_id and last_event_id >= oldest - 1)
             if not last_event_id:
                 outbox.put_nowait({"id": self._sequence, "type": "snapshot_required", "version": 0, "data": {}})
             elif replay:
                 for event in self._events:
-                    if event["id"] > last_event_id:
+                    target = event.get("only_client")
+                    if event["id"] > last_event_id and (target is None or target == client_id):
                         outbox.put_nowait(copy.deepcopy(event))
             else:
                 outbox.put_nowait({"id": last_event_id, "type": "resync_required", "version": 0, "data": {}})
@@ -177,6 +222,7 @@ class SessionController:
         self._terminal_tui = None
         self._web_server = None
         self._terminal_context = ClientContext("terminal")
+        self.web_url: str | None = None
         self._read_lock = threading.RLock()
         self._submit_lock = threading.Lock()
         self._pump_thread = threading.current_thread()
@@ -197,6 +243,7 @@ class SessionController:
 
     def bind_web_server(self, server) -> None:
         self._web_server = server
+        self.web_url = getattr(server, "url", None)
 
     def new_client(self) -> str:
         client_id = secrets.token_urlsafe(18)
@@ -303,8 +350,21 @@ class SessionController:
 
     def _notice(self, message: str, *, client_id: str | None = None, level: str = "info") -> None:
         if client_id is None:
-            ui.current().notice(message, console.RED if level == "error" else console.CYAN)
-        self.bus.publish("notice", {"message": message, "client_id": client_id, "level": level}, version=self.version)
+            color = console.RED if level == "error" else (console.YELLOW if level == "warning" else console.CYAN)
+            ui.current().notice(message, color)
+        self.bus.publish(
+            "notice", {"message": message, "client_id": client_id, "level": level},
+            version=self.version, only_client=client_id,
+        )
+
+    def notify_background(self, message: str, *, level: str = "warning") -> None:
+        """Web 服务等后台线程的提示出口：不能直接 print 污染 TUI 屏幕。"""
+        text = " ".join(str(message).split())
+        if not text:
+            return
+        if len(text) > 1200:
+            text = text[:1200] + "…"
+        self._notice(text, level=level)
 
     def _shared_change(self, kind: str, data: dict[str, Any] | None = None, *, redraw: bool = True) -> None:
         self._bump(kind, data)
@@ -323,7 +383,7 @@ class SessionController:
         payload["client_id"] = action.client_id
         payload["shared"] = shared
         # 私有查询不能混进全局事件日志；真实共享结果随 _bump 一起推送。
-        self.bus.publish("operation_result", payload, version=self.version)
+        self.bus.publish("operation_result", payload, version=self.version, only_client=action.client_id)
         if action.completion is not None:
             action.completion.put(result)
         return result
@@ -375,14 +435,16 @@ class SessionController:
                 "event_id": self.bus.sequence,
                 "running": self.state.running,
                 "client_id": client_id,
-                "commands": [{"name": name, "description": desc} for name, desc in COMMAND_HINTS],
+                "commands": [
+                    {"name": name, "description": desc}
+                    for name, desc in (COMMAND_HINTS if client_id == "terminal" else WEB_COMMAND_HINTS)
+                ],
                 "session": {
                     "id": session.id, "timestamp": session.header.get("timestamp"),
                     "created": fmt_iso(session.header.get("timestamp")),
                     "parent_id": session.header.get("parent_session"),
                     "file": str(session.path) if session.path else None,
                     "saved": session.path is not None,
-                    "system_prompt": session.system_prompt,
                     "system_prompt_chars": len(session.system_prompt),
                     "prompt_status": prompt_status(session),
                     "leaf": session.leaf, "entries": entries,
@@ -645,6 +707,15 @@ class SessionController:
         if ctx.edit_target is not None:
             return self._fail(action, "请先提交或取消当前历史编辑", 409, "busy")
         if ctx.branch_pending:
+            if action.client_id != "terminal" and ctx.base_version != self.version:
+                # 共享分支已变化：这个待分叉点属于旧视图，不能把 leaf 拉回去。
+                ctx.branch_pending = False
+                ctx.pending_parent = None
+                ctx.prefill = ""
+                ctx.base_version = None
+                return self._fail(
+                    action, "共享分支已变化，待分叉定位已取消；请确认后重新发送", 409, "stale"
+                )
             self.state.session.set_leaf(ctx.pending_parent)
             ctx.branch_pending = False
             ctx.pending_parent = None
@@ -667,7 +738,8 @@ class SessionController:
         if self._terminal_tui is not None:
             self._terminal_tui.message("user", text)
             self._terminal_tui.set_busy(True)
-        else:
+        elif not ui.is_plain():
+            # plain 模式由终端自己回显；再走 message() 会以 [回答] 前缀重复一次。
             ui.current().message("user", text)
         threading.Thread(
             target=self._turn_worker, args=(pending,), name="session-turn", daemon=True,
@@ -813,11 +885,11 @@ class SessionController:
             return self._fail(action, "thinking enabled 必须是 true 或 false", 422)
         presets.set_thinking(enabled)
         presets.persist(self.state.session)
-        self._notice(f"[思考模式] {'开' if enabled else '关'}")
+        self._notice(f"[模型思考] {'开' if enabled else '关'}")
         if not enabled and presets.current().thinking.get("off") == "unsupported":
             self._notice("[提示] 该上游强制思考，无法关闭", level="warning")
         self._shared_change("settings_changed", {"thinking": enabled})
-        self._result(action, ActionResult(True, 200, f"思考模式已{'开启' if enabled else '关闭'}", "settings_changed"))
+        self._result(action, ActionResult(True, 200, f"模型思考已{'开启' if enabled else '关闭'}", "settings_changed"))
 
     def _show_reasoning(self, action: Action, enabled: Any) -> None:
         if not isinstance(enabled, bool):
@@ -857,9 +929,8 @@ class SessionController:
                 return self._fail(action, f"未知节点 #{node_id}", 404)
             target = entry["id"] if entry.get("type") == "message" else entry.get("parentId")
         self.state.session.set_leaf(target)
-        self._reset_client_views()
         self._shared_change("branch_replaced", {"leaf": target})
-        self._result(action, ActionResult(True, 200, f"已切到 {node_label(target)}", "branch_replaced"), shared=True)
+        self._result(action, ActionResult(True, 200, f"已切到 {node_label(target)}", "branch_replaced"))
 
     def _branch_prefill(self, action: Action, node_id: str) -> None:
         ctx = self.context(action.client_id)
@@ -905,6 +976,7 @@ class SessionController:
         ctx = self.context(action.client_id)
         ctx.edit_text = edit.normalize_text(text)
         # 预览仅在提交时随状态快照读取，不向其他浏览器广播草稿。
+        self._result(action, ActionResult(True, 200, "预览已更新", "edit_preview"))
 
     def _edit_cancel(self, action: Action) -> None:
         ctx = self.context(action.client_id)
@@ -934,7 +1006,7 @@ class SessionController:
         if command in {"/exit", "/quit", "/q"}:
             return self._exit(action)
         if command == "/help":
-            return self._query(action, HELP_TEXT.rstrip(), "help")
+            return self._query(action, WEB_HELP_TEXT.rstrip(), "help")
         if command == "/params":
             return self._query(action, self.params_text(), "params")
         if command == "/system":

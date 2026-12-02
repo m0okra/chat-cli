@@ -195,7 +195,40 @@ SSE 事件至少覆盖：
 6. 完成 plain、非 TTY、断线重连和异常生命周期。
 7. 更新启动说明与 WebUI 设计文档。
 
-### 十、验收重点
+### 十、实现落点与运维说明
+
+本轮已按上述方案落地，启动方式不变：
+
+```powershell
+python main.py                    # 原 CLI/TUI，不导入 Flask，不监听端口
+python main.py --webui            # TUI + http://127.0.0.1:8765/
+python main.py --webui --webui-port 9000
+python main.py --plain --webui    # 行模式 + WebUI
+```
+
+模块划分：
+
+- `chatcli/control.py`：`SessionController`、动作队列、版本号、操作去重、标签页私有上下文与共享事件日志。HTTP/终端线程只提交动作，所有 `Session`/preset/JSONL 修改都在应用主线程的 `pump()` 中执行。
+- `chatcli/web/server.py`：Flask 静态页、`/api/state`、`/api/actions`、`/api/events`（SSE）与仅绑定回环地址的 WSGI 服务。
+- `chatcli/web/static/`：无构建步骤的单页界面；桌面双栏、窄屏全屏弹层。
+- `chatcli/tui/output_guard.py`：TUI 占用备用屏幕期间捕获所有非终端 stdout/stderr（含 Web 服务线程、日志库、未捕获异常），整行转成界面通知；`ProcessTerminal` 的绘制序列原样放行。
+- `main.py`：三种启动形态、端口冲突退出、TUI 内显示 WebUI URL、plain 模式后台读取 stdin。
+
+日志隔离约定：
+
+- Werkzeug 请求日志用静默请求处理器，不向 stderr 写任何访问记录。
+- Flask 应用日志转发到 `SessionController.notify_background()`，在 TUI 中成为 notice，在 Web 端成为 toast，不再污染输入框。
+- 端口占用、Web 服务运行中异常都只影响 Web 服务；终端会话保留并收到通知。
+
+验证：
+
+```powershell
+python -m unittest discover -s test -p 'test_*.py'
+```
+
+除离线单元/集成测试外，另用真实浏览器验证了桌面 1440×1000、窄屏 390×844、会话树/预设/历史编辑弹层、`/help` 私有查询以及从网页实际发送并接收流式回答。
+
+### 十一、验收重点
 
 - 不带参数启动时，没有端口监听，也不导入 Flask。
 - 终端和网页操作的是同一个 `Session` 实例。

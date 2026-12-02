@@ -111,14 +111,21 @@ class ProcessTerminal:
     # -- 输出 ----------------------------------------------------------
     def write(self, data: str) -> None:
         try:
-            sys.stdout.write(data)
+            # TUI 的屏幕绘制不能被 output_guard 当成“后台日志”截走。
+            if hasattr(sys.stdout, "write_terminal"):
+                sys.stdout.write_terminal(data)  # type: ignore[attr-defined]
+            else:
+                sys.stdout.write(data)
         except (UnicodeEncodeError, ValueError):
             # 终端已经没了（管道关闭/进程被回收），静默
             pass
 
     def flush(self) -> None:
         try:
-            sys.stdout.flush()
+            if hasattr(sys.stdout, "flush_terminal"):
+                sys.stdout.flush_terminal()  # type: ignore[attr-defined]
+            else:
+                sys.stdout.flush()
         except (ValueError, OSError):
             pass
 
