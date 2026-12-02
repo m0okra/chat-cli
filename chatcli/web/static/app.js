@@ -1,0 +1,511 @@
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const ui = {
+    title: $('session-title'), saved: $('save-status'), model: $('model-chip'), connection: $('connection-text'),
+    connectionDot: $('connection-dot'), generation: $('generation-text'), preset: $('preset-nav'),
+    branch: $('branch-label'), context: $('context-label'), count: $('branch-count'), transcript: $('transcript'),
+    input: $('message-input'), send: $('send-button'), interrupt: $('interrupt-button'), version: $('version-label'),
+    local: $('local-context'), suggestions: $('command-suggestions'), composerHint: $('composer-hint'),
+    thinking: $('thinking-toggle'), reasoning: $('reasoning-toggle'), backdrop: $('modal-backdrop'),
+    modalTitle: $('modal-title'), modalBody: $('modal-body'), modalFooter: $('modal-footer'),
+    query: $('query-panel'), queryContent: $('query-content'), toasts: $('toast-region'),
+  };
+  let clientId = sessionStorage.getItem('chatcli.client_id');
+  let state = null, source = null, syncing = false, actionPending = false;
+  let streaming = null, streamedEntry = null, modalKind = null, editing = null;
+  let suggestions = [], suggestionIndex = 0;
+  const operationId = () => globalThis.crypto.randomUUID();
+
+  function el(tag, options = {}, children = []) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(options)) {
+      if (key === 'class') node.className = value;
+      else if (key === 'text') node.textContent = value;
+      else if (key === 'dataset') Object.assign(node.dataset, value);
+      else if (key === 'style') Object.assign(node.style, value);
+      else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+      else if (value !== undefined && value !== null) node.setAttribute(key, String(value));
+    }
+    for (const child of Array.isArray(children) ? children : [children]) {
+      if (child !== null && child !== undefined) node.append(child.nodeType ? child : document.createTextNode(String(child)));
+    }
+    return node;
+  }
+  const button = (text, handler, className = 'button') => el('button', { class: className, type: 'button', text, onclick: handler });
+  const escapeHTML = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const short = (text, length = 80) => String(text || '').replace(/\s+/g, ' ').trim().slice(0, length) || '(空消息)';
+  const phaseText = { idle: '就绪', waiting: '等待模型…', thinking: '思考中…', answering: '回答中…' };
+
+  function toast(message, level = 'info', timeout = 4600) {
+    if (!message) return;
+    const item = el('div', { class: `toast ${level}`, text: message });
+    ui.toasts.append(item);
+    setTimeout(() => item.remove(), timeout);
+  }
+  function setConnection(online, text) {
+    ui.connection.textContent = text;
+    ui.connectionDot.classList.toggle('online', online);
+    ui.connectionDot.classList.toggle('offline', !online && text === '已断开');
+  }
+  function updateBusy() {
+    const busy = Boolean(state?.generation?.active);
+    ui.send.disabled = busy || actionPending;
+    ui.interrupt.classList.toggle('hidden', !busy);
+    ui.input.placeholder = busy ? '正在生成回复；可以先写草稿，或中断本轮…' : '发送消息，或输入 / 使用命令…';
+    for (const id of ['new-session', 'clone-session', 'show-tree', 'show-edit', 'show-presets', 'thinking-toggle', 'reasoning-toggle']) {
+      $(id).disabled = busy || actionPending;
+    }
+    ui.generation.textContent = state?.generation?.cancel_requested ? '正在中断…' : phaseText[state?.generation?.phase] || '就绪';
+    document.title = `${busy ? '● ' : ''}${state ? `ChatCLI · ${state.settings.model}` : 'ChatCLI'}`;
+  }
+
+  function renderHeader() {
+    if (!state) return;
+    const { session: s, settings: p } = state;
+    ui.title.textContent = s.id ? `会话 ${s.id}` : '新会话';
+    ui.saved.textContent = s.saved ? '已保存' : '尚未保存';
+    ui.model.textContent = p.model;
+    ui.model.title = `${p.preset} · ${p.provider}`;
+    ui.preset.textContent = p.preset.replace(/\.json$/i, '');
+    ui.branch.textContent = s.leaf ? `活动分支 · #${s.leaf}` : '空起点';
+    ui.context.textContent = `${s.context_count} 条 / ${s.context_chars} 字`;
+    ui.count.textContent = s.branch_count;
+    ui.version.textContent = `v${state.version}`;
+    ui.thinking.setAttribute('aria-checked', String(p.thinking));
+    ui.reasoning.setAttribute('aria-checked', String(p.show_reasoning));
+    updateBusy();
+  }
+
+  function messageNode(message, isStreaming = false) {
+    const role = message.role || 'assistant';
+    const main = el('div', { class: 'message-main' });
+    const label = el('div', { class: 'message-label' }, [role === 'user' ? '你' : '助手']);
+    if (message.id) label.append(el('span', { class: 'node-id', text: `#${message.id}` }));
+    if (message.edited) label.append(el('span', { class: 'badge', text: '已编辑' }));
+    if (isStreaming) label.append(el('span', { class: 'badge', text: phaseText[state.generation.phase] || '生成中' }));
+    main.append(label);
+    const reasoning = isStreaming ? state.generation.reasoning : message.reasoning;
+    if (reasoning && state.settings.show_reasoning) {
+      main.append(el('details', { class: 'reasoning', open: isStreaming ? '' : null }, [
+        el('summary', { text: `思考过程 · ${reasoning.length} 字` }),
+        el('div', { class: 'reasoning-text', text: reasoning }),
+      ]));
+    }
+    const content = isStreaming ? state.generation.content : message.content;
+    main.append(el('div', {
+      class: `message-content${isStreaming ? ' streaming-cursor' : ''}`,
+      text: content || (isStreaming ? (reasoning ? '' : '等待回复…') : '（空，未进入上下文）'),
+    }));
+    if (message.status === 'interrupted') main.append(el('div', { class: 'interrupted-note', text: '本轮已中断并回退；记录仅保留在会话树中。' }));
+    const stats = isStreaming ? '' : message.stats;
+    const tools = el('div', { class: 'message-tools' });
+    if (message.id && !isStreaming && !state.generation.active) {
+      if (role === 'user') tools.append(button('从此重发', () => branchPrefill(message.id), ''));
+      tools.append(button('编辑', () => beginEdit(message.id), ''));
+      tools.append(button('复制', () => copyText(message.content), ''));
+    }
+    main.append(el('div', { class: 'message-footer' }, [el('span', { class: 'message-stats', text: stats || '' }), tools]));
+    return el('article', { class: `message ${role}`, dataset: { messageId: message.id || 'streaming' } }, [
+      el('div', { class: 'message-role', text: role === 'user' ? '你' : '✳' }), main,
+    ]);
+  }
+
+  function renderTranscript(preserveScroll = false) {
+    if (!state) return;
+    const old = ui.transcript;
+    const distance = old.scrollHeight - old.scrollTop - old.clientHeight;
+    const wasAtBottom = distance < 90;
+    const oldTop = old.scrollTop;
+    const wrapper = el('div', { class: 'transcript-inner' });
+    if (!state.session.entries.length && !state.generation.active) {
+      wrapper.append($('welcome'));
+      $('welcome').classList.remove('hidden');
+    } else {
+      for (const entry of state.session.entries) {
+        if (entry.role === 'error') wrapper.append(el('div', { class: 'error-message', text: `[错误] ${entry.content}` }));
+        else wrapper.append(messageNode(entry));
+      }
+      if (state.generation.active && state.session.entries.at(-1)?.role === 'user') {
+        wrapper.append(messageNode({ role: 'assistant', id: null }, true));
+      }
+    }
+    ui.transcript.replaceChildren(wrapper);
+    requestAnimationFrame(() => {
+      ui.transcript.scrollTop = wasAtBottom && !preserveScroll ? ui.transcript.scrollHeight : oldTop;
+    });
+    renderLocal();
+  }
+
+  function renderLocal() {
+    if (!state) return;
+    const local = state.local;
+    ui.local.replaceChildren();
+    if (local.branch_pending) {
+      ui.local.append(el('span', { text: `待分叉：发送下一条消息将从 ${local.pending_parent ? `#${local.pending_parent}` : '空起点'} 创建新分支。` }));
+      ui.local.append(button('取消定位', () => action('branch_cancel'), ''));
+      ui.local.classList.remove('hidden');
+    } else ui.local.classList.add('hidden');
+    if (local.edit && !editing) editing = { ...local.edit };
+    if (local.edit && modalKind === 'edit-message') renderEditModal();
+    if (local.prefill && !ui.input.value) {
+      ui.input.value = local.prefill;
+      resizeInput();
+    }
+  }
+
+  async function api(path, options = {}) {
+    const response = await fetch(path, { cache: 'no-store', ...options });
+    let data;
+    try { data = await response.json(); } catch { data = { ok: false, message: `HTTP ${response.status}` }; }
+    return { response, data };
+  }
+
+  async function loadState({ newClient = false, sessions = false, render = true } = {}) {
+    const params = new URLSearchParams({ client_id: clientId || '' });
+    if (newClient || !clientId) params.set('new_client', '1');
+    if (sessions) params.set('include_sessions', '1');
+    const { response, data } = await api(`/api/state?${params}`);
+    if (!response.ok) {
+      if (response.status === 400 && !newClient) return loadState({ newClient: true });
+      throw new Error(data.message || '无法读取会话状态');
+    }
+    clientId = data.client_id;
+    sessionStorage.setItem('chatcli.client_id', clientId);
+    state = data;
+    if (state.generation.active) {
+      if (!streaming || !state.session.entries.some(e => e.id === streamedEntry)) {
+        streaming = { reasoning: state.generation.reasoning, content: state.generation.content };
+        streamedEntry = state.session.entries.at(-1)?.id;
+      } else {
+        state.generation.reasoning = streaming.reasoning;
+        state.generation.content = streaming.content;
+      }
+    } else { streaming = null; streamedEntry = null; }
+    if (render) { renderHeader(); renderTranscript(); }
+    return data;
+  }
+
+  let syncTimer = null;
+  async function sync({ rebuild = true, sessions = false } = {}) {
+    if (syncing) return;
+    syncing = true;
+    clearTimeout(syncTimer);
+    try {
+      await loadState({ sessions, render: rebuild });
+      if (!rebuild) renderHeader();
+      setConnection(true, '已连接');
+    } catch (error) {
+      setConnection(false, '已断开');
+      toast(error.message, 'error');
+    } finally { syncing = false; }
+  }
+  function scheduleSync(delay = 20) {
+    clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => sync(), delay);
+  }
+
+  async function action(name, payload = {}, options = {}) {
+    if (actionPending && !options.background) return null;
+    if (!options.background) actionPending = true;
+    updateBusy();
+    try {
+      const { response, data } = await api('/api/actions', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ client_id: clientId, action: name, operation_id: operationId(), payload }),
+      });
+      if (!response.ok || !data.ok) {
+        toast(data.message || '操作未执行', response.status === 409 ? 'warning' : 'error');
+        if (data.kind === 'stale') { closeModal(); await sync(); }
+        return null;
+      }
+      if (data.kind === 'query') showQuery(data.text);
+      else if (data.kind === 'panel') {
+        if (data.panel === 'resume') showResume(data.sessions || []);
+        else if (data.panel === 'preset') showPresets();
+        else if (data.panel === 'tree') showTree();
+        else if (data.panel === 'edit') showTree(true);
+      } else if (data.kind === 'local_context') {
+        await sync();
+        if (data.prefill !== undefined) { ui.input.value = data.prefill; resizeInput(); ui.input.focus(); }
+        if (data.edit) { editing = { ...data.edit }; showEditModal(); }
+      } else if (data.kind === 'export') toast(data.message, 'info', 8000);
+      else if (data.kind === 'process_exit') { setConnection(false, '进程已退出'); closeModal(); }
+      else if (name !== 'edit_preview' && data.message && !['message_started', 'accepted', 'branch_replaced', 'settings_changed', 'session_replaced', 'edit_committed'].includes(data.kind)) {
+        toast(data.message);
+      }
+      if (!['send', 'edit_preview', 'interrupt', 'branch_prefill', 'edit_begin'].includes(name)) scheduleSync(70);
+      return data;
+    } catch (error) {
+      toast(`无法提交操作：${error.message}。页面不会自动重试发送。`, 'error');
+      return null;
+    } finally {
+      if (!options.background) actionPending = false;
+      updateBusy();
+    }
+  }
+
+  function connectEvents() {
+    source?.close();
+    // EventSource 原生发送 Last-Event-ID；没有初始 ID 时服务端要求快照。
+    source = new EventSource('/api/events');
+    source.onopen = () => { setConnection(true, '已连接'); };
+    source.onerror = () => { setConnection(false, '正在重连…'); };
+    const rebuildTypes = ['session_replaced', 'branch_replaced', 'settings_changed', 'message_finished', 'generation_status'];
+    for (const type of rebuildTypes) source.addEventListener(type, () => scheduleSync());
+    source.addEventListener('message_started', event => {
+      const data = JSON.parse(event.data);
+      streaming = { reasoning: '', content: '' };
+      streamedEntry = data.entry.id;
+      scheduleSync(0);
+    });
+    source.addEventListener('message_delta', event => {
+      if (!state || !state.generation.active) return;
+      const data = JSON.parse(event.data);
+      if (!streaming) { streaming = { reasoning: state.generation.reasoning || '', content: state.generation.content || '' }; streamedEntry = state.session.entries.at(-1)?.id; }
+      streaming[data.field] += data.delta;
+      state.generation[data.field] = streaming[data.field];
+      state.generation.phase = data.field === 'content' ? 'answering' : (state.generation.phase === 'waiting' ? 'thinking' : state.generation.phase);
+      // 增量直接改自己的节点，避免每个 token 重放整个会话树。
+      let node = ui.transcript.querySelector('[data-message-id="streaming"]');
+      if (!node) { renderTranscript(); return; }
+      const content = node.querySelector('.message-content');
+      content.textContent = streaming.content || (streaming.reasoning ? '' : '等待回复…');
+      let reasoning = node.querySelector('.reasoning');
+      if (streaming.reasoning && state.settings.show_reasoning) {
+        if (!reasoning) { renderTranscript(); return; }
+        reasoning.open = true;
+        reasoning.querySelector('summary').textContent = `思考过程 · ${streaming.reasoning.length} 字`;
+        reasoning.querySelector('.reasoning-text').textContent = streaming.reasoning;
+      }
+      const atBottom = ui.transcript.scrollHeight - ui.transcript.scrollTop - ui.transcript.clientHeight < 130;
+      if (atBottom) ui.transcript.scrollTop = ui.transcript.scrollHeight;
+      updateBusy();
+    });
+    source.addEventListener('operation_result', event => {
+      const data = JSON.parse(event.data);
+      if (data.client_id !== clientId && data.kind !== 'query' && ['error', 'busy', 'stale'].includes(data.kind)) toast(data.message, 'warning');
+      if (data.shared) scheduleSync();
+    });
+    source.addEventListener('notice', event => {
+      const data = JSON.parse(event.data);
+      if (data.client_id === null || data.client_id === clientId) toast(data.message, data.level);
+    });
+    for (const type of ['snapshot_required', 'resync_required']) source.addEventListener(type, () => sync());
+    source.addEventListener('process_exit', () => { setConnection(false, '进程已退出'); source.close(); toast('应用已退出，可以关闭此页面。'); });
+    source.addEventListener('web_server_stopped', () => { setConnection(false, '已断开'); source.close(); toast('Web 服务已停止，请在终端查看状态。', 'warning', 9000); });
+  }
+
+  function openModal(title, kind) {
+    modalKind = kind;
+    ui.modalTitle.textContent = title;
+    ui.modalBody.replaceChildren();
+    ui.modalFooter.replaceChildren();
+    ui.modalFooter.classList.add('hidden');
+    ui.backdrop.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+    $('modal-close').focus();
+  }
+  function closeModal() {
+    ui.backdrop.classList.add('hidden');
+    modalKind = null;
+    document.body.style.overflow = '';
+  }
+  function showQuery(text) {
+    ui.queryContent.textContent = text || '(无内容)';
+    ui.query.classList.remove('hidden');
+  }
+  function copyText(text) {
+    navigator.clipboard.writeText(text || '').then(() => toast('已复制消息正文')).catch(() => toast('浏览器未允许写入剪贴板', 'warning'));
+  }
+
+  async function showResume(items = null) {
+    openModal('恢复一段对话', 'resume');
+    if (!items) {
+      const { response, data } = await api('/api/sessions');
+      if (!response.ok) { toast(data.message, 'error'); return; }
+      items = data.sessions;
+    }
+    if (!items.length) { ui.modalBody.append(el('div', { class: 'empty-state', text: '还没有已保存的会话。发送第一条消息后，这里就会出现记录。' })); return; }
+    for (const session of items) {
+      ui.modalBody.append(el('div', { class: 'list-row' }, [
+        el('div', { class: 'list-row-main' }, [
+          el('div', { class: 'list-row-title' }, [el('strong', { text: short(session.preview || '新会话', 42) }), session.current ? el('span', { class: 'current-badge', text: '当前' }) : null]),
+          el('div', { class: 'list-row-sub', text: `${session.id} · ${session.messages} 条消息 · ${session.file}` }),
+        ]),
+        el('div', { class: 'list-row-meta', text: session.modified.replace('T', ' ').slice(0, 16) }),
+        button('恢复', async () => { closeModal(); await action('resume', { session: session.id }); }, 'button small'),
+      ]));
+    }
+  }
+
+  function showPresets() {
+    if (!state) return;
+    openModal('模型与生成参数', 'preset');
+    const grid = el('div', { class: 'preset-grid' });
+    for (const preset of state.settings.presets) {
+      grid.append(el('button', {
+        type: 'button', class: `preset-row${preset.name === state.settings.preset ? ' selected' : ''}`,
+        disabled: !preset.valid || state.generation.active ? '' : null,
+        onclick: async () => { closeModal(); await action('preset', { name: preset.name }); },
+      }, [
+        el('span', { class: 'preset-name', text: preset.name }),
+        el('span', { class: 'preset-model', text: preset.valid ? preset.model : preset.error }),
+        el('span', { class: 'preset-provider', text: preset.valid ? preset.provider : '无效' }),
+      ]));
+    }
+    const p = state.settings;
+    const values = el('dl', { class: 'params-grid' });
+    const add = (label, value) => values.append(el('dt', { text: label }), el('dd', { text: value }));
+    values.append(el('div', { class: 'params-section', text: '当前配置' }));
+    add('模型', p.model); add('Base URL', p.base_url || '(空)'); add('API key', p.api_key_set ? '已设置（密钥不会发送到网页）' : '(空)');
+    add('max_tokens', p.max_tokens); add('思考配置', JSON.stringify(p.thinking_config));
+    values.append(el('div', { class: 'params-section', text: '采样参数' }));
+    for (const [name, value] of Object.entries(p.sampling)) add(name, `${value}${p.sampling_sent.includes(name) ? '' : '（provider 不发送）'}`);
+    ui.modalBody.append(el('p', { class: 'modal-description', text: '预设文件只保存在服务端 presets/ 目录。网页只能切换，不会暴露或编辑密钥。' }), grid, values);
+  }
+
+  function showTree(forEdit = false) {
+    if (!state) return;
+    openModal(forEdit ? '选择要编辑的历史消息' : '会话树', forEdit ? 'edit-picker' : 'tree');
+    ui.modalBody.append(el('p', { class: 'modal-description', text: forEdit ? '提交后会创建新分支，原消息与其后代都会保留。' : '选择 assistant 或空起点直接切换；选择 user 将预填原文，并在下次发送时从其父节点分叉。' }));
+    const list = el('div', { class: 'tree-list' });
+    for (const node of state.session.tree) {
+      const tools = el('div', { class: 'tree-actions' });
+      if (!forEdit) {
+        if (node.role === 'root') tools.append(button('切到起点', () => selectBranch('0'), 'button small'));
+        else if (node.role === 'user') tools.append(button('预填重发', () => branchPrefill(node.id), 'button small'));
+        else if (node.role !== 'error') tools.append(button('切到这里', () => selectBranch(node.id), 'button small'));
+        if (node.editable) tools.append(button('编辑', () => beginEdit(node.id), 'button small'));
+      } else if (node.editable) tools.append(button('编辑', () => beginEdit(node.id), 'button small'));
+      list.append(el('div', { class: `tree-row${node.active ? ' active' : ''}${node.current ? ' current' : ''}`, style: { '--depth': Math.min(node.depth, 8) } }, [
+        el('div', { class: 'tree-text' }, [el('span', { class: 'tree-role', text: `#${node.id} ${node.role}` }), el('span', { class: 'tree-preview', text: short(node.content) })]), tools,
+      ]));
+    }
+    ui.modalBody.append(list);
+  }
+
+  async function selectBranch(nodeId) {
+    const result = await action('branch_select', { node_id: nodeId, base_version: state.version });
+    if (result) { closeModal(); await sync(); }
+  }
+  async function branchPrefill(nodeId) {
+    const result = await action('branch_prefill', { node_id: nodeId, base_version: state.version });
+    if (result) { closeModal(); ui.input.value = result.prefill || ''; ui.input.focus(); resizeInput(); await sync(); }
+  }
+  async function beginEdit(nodeId) {
+    const result = await action('edit_begin', { node_id: nodeId, base_version: state.version });
+    if (result?.edit) { editing = { ...result.edit }; showEditModal(); }
+  }
+  function showEditModal() {
+    openModal(`编辑 ${editing.role === 'user' ? '用户' : '助手'}消息 #${editing.entry_id}`, 'edit-message');
+    renderEditModal();
+  }
+  function renderEditModal() {
+    if (!editing) return;
+    ui.modalBody.replaceChildren(
+      el('p', { class: 'modal-description', text: '这会创建原消息的新副本，并复制它的整个后代子树；原始分支不会被覆盖。预览分支基于打开编辑时的共享版本。' }),
+      el('label', { class: 'field-label', text: '消息正文' }),
+      el('textarea', { class: 'field-textarea', id: 'edit-text', text: editing.text }),
+      el('p', { class: 'field-note', text: `分支预览末端：#${editing.tail_id} · 状态版本：v${editing.base_version}` }),
+    );
+    ui.modalFooter.replaceChildren(
+      button('取消编辑', async () => { await action('edit_cancel'); editing = null; closeModal(); }, 'button'),
+      button('提交并创建分支', async () => {
+        const text = $('edit-text').value;
+        const result = await action('edit_commit', { text, base_version: editing.base_version });
+        if (result) { editing = null; closeModal(); await sync(); toast('编辑成功，已创建新分支'); }
+      }, 'button primary'),
+    );
+    ui.modalFooter.classList.remove('hidden');
+    $('edit-text').addEventListener('input', event => { editing.text = event.target.value; });
+    $('edit-text').focus();
+  }
+  function showSystem() {
+    if (!state) return;
+    openModal('系统提示词', 'system');
+    ui.modalBody.append(el('p', { class: 'modal-description', text: `${state.session.system_prompt_chars} 字 · ${state.session.prompt_status}。会话始终使用这里的存档版本。` }), el('div', { class: 'field-note', style: { whiteSpace: 'pre-wrap', color: '#4c5e53', maxHeight: '40vh', overflow: 'auto' }, text: state.session.system_prompt }));
+    ui.modalFooter.append(button('使用本机文件更换提示词', () => showSetPrompt(), 'button primary'));
+    ui.modalFooter.classList.remove('hidden');
+  }
+  function showSetPrompt() {
+    openModal('更换系统提示词', 'set-prompt');
+    ui.modalBody.append(el('p', { class: 'modal-description', text: '输入服务端本机文件路径。应用会复制整棵会话树并创建新会话，原会话保留；首版不提供网页文件上传。' }), el('label', { class: 'field-label', text: '提示词文件路径' }), el('input', { class: 'field-input', id: 'prompt-path', placeholder: 'D:\\path\\to\\prompt.md' }));
+    ui.modalFooter.append(button('取消', () => showSystem(), 'button'), button('更换并创建新会话', async () => {
+      const path = $('prompt-path').value;
+      const result = await action('set_prompt', { path });
+      if (result) { closeModal(); await sync(); }
+    }, 'button primary'));
+    ui.modalFooter.classList.remove('hidden');
+    $('prompt-path').focus();
+  }
+
+  function updateSuggestions() {
+    const value = ui.input.value;
+    if (!/^\/[\w-]*$/.test(value) || !state) { ui.suggestions.classList.add('hidden'); suggestions = []; return; }
+    suggestions = state.commands.filter(c => c.name.startsWith(value)).slice(0, 9);
+    suggestionIndex = Math.min(suggestionIndex, Math.max(0, suggestions.length - 1));
+    ui.suggestions.replaceChildren(...suggestions.map((command, index) => el('button', {
+      type: 'button', class: `command-suggestion${index === suggestionIndex ? ' active' : ''}`,
+      onclick: () => { ui.input.value = command.name + ' '; ui.suggestions.classList.add('hidden'); ui.input.focus(); updateSuggestions(); },
+    }, [el('code', { text: command.name }), el('span', { text: command.description })])));
+    ui.suggestions.classList.toggle('hidden', !suggestions.length);
+  }
+  function resizeInput() {
+    ui.input.style.height = 'auto';
+    ui.input.style.height = `${Math.min(ui.input.scrollHeight, 200)}px`;
+  }
+  async function submit() {
+    const text = ui.input.value.trim();
+    if (!text || state?.generation.active || actionPending) return;
+    ui.suggestions.classList.add('hidden');
+    if (text.startsWith('/')) {
+      ui.input.value = '';
+      resizeInput();
+      await action('command', { text });
+    } else {
+      const result = await action('send', { text });
+      if (result) { ui.input.value = ''; resizeInput(); }
+    }
+    ui.input.focus();
+  }
+
+  ui.input.addEventListener('input', () => { resizeInput(); updateSuggestions(); });
+  ui.input.addEventListener('keydown', event => {
+    if (!ui.suggestions.classList.contains('hidden') && suggestions.length) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault(); suggestionIndex = (suggestionIndex + (event.key === 'ArrowDown' ? 1 : -1) + suggestions.length) % suggestions.length; updateSuggestions(); return;
+      }
+      if (event.key === 'Tab') { event.preventDefault(); ui.input.value = suggestions[suggestionIndex].name + ' '; updateSuggestions(); return; }
+    }
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); submit(); }
+    if (event.key === 'Escape') { ui.suggestions.classList.add('hidden'); if (!ui.backdrop.classList.contains('hidden')) closeModal(); }
+  });
+  $('composer').addEventListener('submit', event => { event.preventDefault(); submit(); });
+  $('new-session').onclick = () => action('new');
+  $('clone-session').onclick = () => action('clone');
+  $('resume-session').onclick = () => showResume();
+  $('show-tree').onclick = () => showTree();
+  $('show-edit').onclick = () => showTree(true);
+  $('show-presets').onclick = () => showPresets();
+  $('show-system').onclick = () => showSystem();
+  $('show-help').onclick = () => action('command', { text: '/help' });
+  $('export-session').onclick = () => action('export');
+  ui.interrupt.onclick = () => action('interrupt');
+  ui.thinking.onclick = () => action('think', { enabled: !state.settings.thinking });
+  ui.reasoning.onclick = () => action('show_reasoning', { enabled: !state.settings.show_reasoning });
+  $('modal-close').onclick = () => { if (modalKind === 'edit-message' && editing) toast('编辑上下文已保留，可稍后从“编辑历史”继续。'); closeModal(); };
+  ui.backdrop.addEventListener('click', event => { if (event.target === ui.backdrop) closeModal(); });
+  $('query-close').onclick = () => ui.query.classList.add('hidden');
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { closeModal(); ui.query.classList.add('hidden'); }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'n' && !state?.generation.active) { event.preventDefault(); action('new'); }
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); ui.input.focus(); }
+  });
+
+  (async function start() {
+    try { await loadState({ newClient: !clientId }); connectEvents(); }
+    catch (error) { setConnection(false, '已断开'); toast(`无法加载 WebUI：${error.message}`, 'error', 12000); connectEvents(); }
+    resizeInput(); ui.input.focus();
+  })();
+})();

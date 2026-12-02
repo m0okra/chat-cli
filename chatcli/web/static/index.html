@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>ChatCLI · 会话工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="ChatCLI 首页">
+        <span class="brand-mark" aria-hidden="true">⌘</span>
+        <span>ChatCLI<small>SESSION STUDIO</small></span>
+      </a>
+      <div class="session-heading">
+        <span class="eyebrow">当前会话</span>
+        <strong id="session-title">正在连接…</strong>
+        <span class="save-status" id="save-status"></span>
+      </div>
+      <div class="top-status">
+        <span class="model-chip" id="model-chip">—</span>
+        <span class="status-dot" id="connection-dot"></span>
+        <span id="connection-text">连接中</span>
+        <span class="divider"></span>
+        <span id="generation-text">就绪</span>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar" aria-label="会话导航">
+        <div class="sidebar-section">
+          <span class="section-label">会话</span>
+          <button class="nav-action primary" id="new-session"><span class="icon">＋</span> 新建会话 <kbd>⌘ N</kbd></button>
+          <button class="nav-action" id="resume-session"><span class="icon">↺</span> 恢复会话</button>
+          <button class="nav-action" id="clone-session"><span class="icon">⧉</span> 克隆当前分支</button>
+        </div>
+        <div class="sidebar-section">
+          <span class="section-label">探索</span>
+          <button class="nav-action" id="show-tree"><span class="icon">⑂</span> 会话树 <span class="count" id="branch-count">0</span></button>
+          <button class="nav-action" id="show-edit"><span class="icon">⌁</span> 编辑历史</button>
+        </div>
+        <div class="sidebar-section settings-nav">
+          <span class="section-label">配置</span>
+          <button class="nav-action" id="show-presets"><span class="icon">◈</span> 模型预设 <span class="subvalue" id="preset-nav">—</span></button>
+          <div class="setting-row"><span>思考模式</span><button class="switch" id="thinking-toggle" role="switch" aria-checked="false" aria-label="思考模式"><span></span></button></div>
+          <div class="setting-row"><span>显示思考内容</span><button class="switch" id="reasoning-toggle" role="switch" aria-checked="true" aria-label="显示思考内容"><span></span></button></div>
+          <button class="text-action" id="show-system">查看系统提示词 <span>↗</span></button>
+        </div>
+        <div class="sidebar-bottom">
+          <div class="local-note"><span class="status-dot"></span> 仅监听本机 · 共享会话状态</div>
+          <button class="nav-action" id="show-help"><span class="icon">?</span> 命令与帮助 <kbd>/help</kbd></button>
+        </div>
+      </aside>
+
+      <main class="conversation" id="conversation">
+        <div class="conversation-meta">
+          <div><span class="live-dot"></span><span id="branch-label">活动分支</span><span class="meta-separator">/</span><span id="context-label">0 条上下文</span></div>
+          <button class="quiet-button" id="export-session" title="导出当前分支为 Markdown">↓ 导出 Markdown</button>
+        </div>
+        <div class="transcript" id="transcript" aria-live="polite">
+          <div class="welcome" id="welcome">
+            <span class="welcome-symbol">✳</span>
+            <p class="eyebrow">YOUR PROMPTING WORKSPACE</p>
+            <h1>把想法，聊成答案。</h1>
+            <p>在终端与浏览器之间，继续同一段对话。</p>
+            <div class="welcome-hints"><span><kbd>Enter</kbd> 发送</span><span><kbd>Shift + Enter</kbd> 换行</span><span><kbd>/</kbd> 调用命令</span></div>
+          </div>
+        </div>
+        <div class="composer-wrap">
+          <div class="local-context hidden" id="local-context"></div>
+          <div class="command-suggestions hidden" id="command-suggestions"></div>
+          <form class="composer" id="composer">
+            <textarea id="message-input" rows="1" placeholder="发送消息，或输入 / 使用命令…" aria-label="消息或斜杠命令" autocomplete="off"></textarea>
+            <div class="composer-bottom">
+              <div class="composer-hint"><span class="prompt-indicator">⌘</span><span id="composer-hint">Enter 发送 · Shift + Enter 换行</span></div>
+              <div class="composer-actions">
+                <button type="button" class="interrupt-button hidden" id="interrupt-button">■ 中断</button>
+                <button type="submit" class="send-button" id="send-button" aria-label="发送消息"><span>发送</span><span aria-hidden="true">↑</span></button>
+              </div>
+            </div>
+          </form>
+          <div class="composer-footnote"><span>所有消息由主线程统一写入会话</span><span id="version-label">v0</span></div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="modal-backdrop">
+    <section class="modal" id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <header class="modal-header"><div><span class="eyebrow" id="modal-eyebrow">SESSION STUDIO</span><h2 id="modal-title">—</h2></div><button class="icon-button" id="modal-close" aria-label="关闭弹层">×</button></header>
+      <div class="modal-body" id="modal-body"></div>
+      <footer class="modal-footer hidden" id="modal-footer"></footer>
+    </section>
+  </div>
+  <div class="toast-region" id="toast-region" aria-live="polite"></div>
+  <div class="query-panel hidden" id="query-panel"><button class="icon-button" id="query-close" aria-label="关闭查询结果">×</button><pre id="query-content"></pre></div>
+</body>
+</html>

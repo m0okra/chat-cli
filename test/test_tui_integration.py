@@ -126,8 +126,9 @@ class RunTuiIntegrationTests(unittest.TestCase):
                 for _ in range(120):
                     if on_tick is not None:
                         on_tick()
-                    for event in self.reader.poll():
-                        self._handle_event(event)
+                    # 使用生产代码的输入泵，避免测试自己的按键循环绕过
+                    # /edit 与 EditSubmit 之间的 FIFO 执行语义。
+                    self._pump_input(on_tick)
                     self.app.status = self.status_provider()
                     self.app.render_frame()
                     if test._record is not None:

@@ -160,6 +160,8 @@ class TuiUI:
         self._last_press: tuple[float, int] | None = None   # (时刻, 转录区绝对行)，双击用
         self.edit_mode = False
         self._saved_view: _ViewSnapshot | None = None
+        # 当前帧产生的高层事件；主循环在处理帧内下一项输入前可检查。
+        self.pending_events: list = []
 
     # -- 生命周期 ------------------------------------------------------
     def start(self) -> None:
@@ -186,7 +188,10 @@ class TuiUI:
             started = time.monotonic()
             if on_tick is not None:
                 on_tick()
-            self._pump_input()
+            self._pump_input(on_tick)
+            # 帧末处理 worker 完成与浮层打开期间暂存的 Web 动作。
+            if on_tick is not None:
+                on_tick()
             # 窗口尺寸变了要主动重绘：Windows 没有 SIGWINCH，只能每帧问一次
             if tuple(self.terminal.size()) != (self.app.screen.width, self.app.screen.height):
                 self.app.request_render()
@@ -210,17 +215,21 @@ class TuiUI:
             return True
         return self.app.dirty or self.app.flash_active()
 
-    def _pump_input(self) -> None:
+    def _pump_input(self, on_tick: Callable[[], None] | None = None) -> None:
         for event in self.reader.poll():
+            self.pending_events.clear()
             try:
                 self._handle_event(event)
             except Exception as exc:  # 一个按键处理出错不该让整个会话挂掉
                 self.notice(f"[界面错误] {exc!r}", console.RED)
+            if on_tick is not None and self.pending_events:
+                on_tick()
 
     def _handle_event(self, event) -> None:
         handler = self._handler
         if handler is None:
             return
+        self.pending_events.append(event)
         if self._panel is not None:
             # 浮层开着：键全归浮层，其它事件丢弃（不留给编辑器）
             if isinstance(event, Key):
@@ -437,6 +446,10 @@ class TuiUI:
         self.app.request_render()
         return _TuiMessage(self, entry)
 
+    def streaming_message(self):
+        """控制器创建一个同时发往 TUI 与 SSE 的流式消息条目。"""
+        return self.message("assistant")
+
     def block(self, text: str) -> None:
         with self.lock:
             self.transcript.add(BlockEntry(text))
@@ -470,6 +483,7 @@ class TuiUI:
         self.app.request_render()
         while not panel.done and self.running:
             self._pump_input()
+            # 浮层选择期间不重入 Web 动作；它们留在外层主循环处理。
             self.app.status = self._status()
             self.app.render_frame()
             time.sleep(self.app.tick_seconds)

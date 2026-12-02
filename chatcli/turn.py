@@ -18,12 +18,14 @@ def summarize_error(exc: Exception) -> str:
     return text[:200] + ("…" if len(text) > 200 else "")
 
 
-def run_turn(messages: list[dict]) -> dict:
+def run_turn(messages: list[dict], *, handle=None) -> dict:
     """跑一轮对话：边流式打印边收集完整回复。
 
     返回 dict：answer / reasoning / usage / stop / interrupted / error /
     elapsed / ttft / reasoning_chars / answer_chars。
     中断和异常都收进返回值，保留已生成的部分，交给调用方决定如何落盘。
+    ``handle`` 可注入一个同时面向终端与事件总线的 UI 消息句柄；未传时
+    保持原来的单 UI 行为，已有 plain/TUI 调用方与测试无需改动。
     """
     parts: list[str] = []
     reasoning_parts: list[str] = []
@@ -34,7 +36,7 @@ def run_turn(messages: list[dict]) -> dict:
     reasoning_chars = 0
     t0 = time.perf_counter()
     ttft = None
-    handle = ui.current().message("assistant")
+    handle = handle if handle is not None else ui.current().message("assistant")
 
     try:
         # 必须经 api.stream_chat 取（测试会替换 api.stream_chat）

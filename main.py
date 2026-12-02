@@ -31,14 +31,8 @@ from __future__ import annotations
 import argparse
 import sys
 
-from chatcli import api, config, console, edit, presets, ui
-from chatcli.commands import (
-    COMMAND_HINTS,
-    ChatState,
-    dispatch,
-    rotate_preset,
-    toggle_show_reasoning,
-)
+from chatcli import api, config, console, presets, ui
+from chatcli.commands import COMMAND_HINTS, ChatState, dispatch
 from chatcli.session_info import context_info
 from chatcli.sessions import (
     Session,
@@ -49,7 +43,7 @@ from chatcli.sessions import (
     pick_session,
 )
 from chatcli.transcript import announce_resumed, print_resume_hint, print_session_brief
-from chatcli.turn import begin_turn, do_turn, finish_turn, run_turn
+from chatcli.turn import do_turn
 from chatcli.tui.adapter import stdin_is_tty
 
 
@@ -82,7 +76,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--plain", action="store_true",
         help="强制使用行模式（默认：终端是 TTY 时进入全屏界面，否自动降级为行模式）",
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--webui", action="store_true",
+        help="同时启动本机 WebUI（默认 http://127.0.0.1:8765）",
+    )
+    parser.add_argument(
+        "--webui-port", type=int, metavar="PORT",
+        help="WebUI 监听端口（1-65535，只能与 --webui 同用）",
+    )
+    args = parser.parse_args(argv)
+    if args.webui_port is not None and not args.webui:
+        parser.error("--webui-port 只能与 --webui 一起使用")
+    if args.webui_port is not None and not 1 <= args.webui_port <= 65535:
+        parser.error("--webui-port 必须在 1 到 65535 之间")
+    return args
 
 
 def apply_prompt_file(args: argparse.Namespace) -> None:
@@ -154,6 +161,40 @@ def apply_branch(state: ChatState) -> None:
         ui.current().notice(f"[无法定位] {exc}", console.RED)
 
 
+def run_plain_web(controller) -> None:
+    """开启 Web 的 plain 模式：浏览器生成期间 stdin 不阻塞共享状态。"""
+    import time
+    from chatcli.control import Action
+    while controller.state.running:
+        controller.pump()
+        try:
+            user_input = input(console.colorize("你 > ", console.GREEN)).strip()
+        except (KeyboardInterrupt, EOFError):
+            print()
+            break
+        if not user_input:
+            user_input = (ui.current().consume_prefill() or "").strip()
+        if user_input:
+            controller.submit(Action("send", {"text": user_input}, "terminal", async_request=True))
+            # 一轮进行中不能阻塞在下一次 input()：Web 仍可查看、中断并同步。
+            while controller.state.running and controller.busy:
+                controller.pump()
+                time.sleep(0.01)
+    controller.pump()
+
+
+def run_web_only(controller) -> None:
+    """非 TTY：WebUI 是唯一交互前端，stdin EOF 不结束应用。"""
+    import time
+    try:
+        while controller.state.running:
+            controller.pump()
+            time.sleep(0.02)
+    except KeyboardInterrupt:
+        pass
+    controller.pump()
+
+
 def run_plain(state: ChatState) -> None:
     """行模式：`input()` + 逐行打印。也是非 TTY、--plain、全部单元测试走的路。"""
     while state.running:
@@ -185,34 +226,24 @@ def run_plain(state: ChatState) -> None:
         state = dispatch(state, cmd, arg)
 
 
-def run_tui(state: ChatState, is_new: bool = False) -> None:
-    """全屏模式：帧循环 + 网络在 worker 线程 + 落盘留在主线程。"""
-    from queue import Empty, Queue
-    import threading
-
+def run_tui(state: ChatState, is_new: bool = False, controller=None) -> None:
+    """全屏模式：终端事件与 Web 动作统一进入主线程控制器。"""
+    from chatcli.control import Action, SessionController
     from chatcli.tui import adapter as tui_adapter
     from chatcli.tui.adapter import (
-        CancelEdit,
-        EditSubmit,
-        Exit,
-        Interrupt,
-        RotatePreset,
-        Submit,
-        ToggleReasoning,
-        ToggleTree,
+        CancelEdit, EditSubmit, Exit, Interrupt, RotatePreset, Submit,
+        ToggleReasoning, ToggleTree,
     )
     from chatcli.tui.editor import Completion
     from chatcli.tui.app import StatusInfo
 
-    results: Queue = Queue()
-    cancel = threading.Event()
+    controller = controller or SessionController(state)
+    state = controller.state
 
     def status() -> StatusInfo:
         thinking = "思考开" if presets.thinking() else "思考关"
-        # 关掉思考展示时补在中段末尾：左栏宽度不变，反复切换不会把上下文前后的位置挪动
         display = "" if config.SHOW_REASONING else " 不显示思考"
-        current = state.session
-        count, chars = context_info(current)
+        count, chars = context_info(controller.state.session)
         return StatusInfo(
             left=f"{presets.current().model} · {thinking}",
             middle=f"上下文 {count} 条 / {chars} 字{display}",
@@ -222,132 +253,53 @@ def run_tui(state: ChatState, is_new: bool = False) -> None:
         commands=[Completion(name, desc) for name, desc in COMMAND_HINTS],
         status_provider=status,
     )
+    controller.bind_terminal_tui(tui)
     ui.set_current(tui)
     tui.start()
-    try:
-        print_header(state.session, is_new)
 
-        def start_turn(text: str) -> None:
-            # /new、/clone、/resume 会换掉 state.session；必须用切换后的会话，
-            # 否则提示词、上下文和落盘目标全都还停在旧会话上。
-            current = state.session
-            parent, user_entry, messages = begin_turn(current, text)
-            tui.message("user", text)
-            tui.set_busy(True)
-            cancel.clear()
-            api.set_cancel(cancel)
-
-            def worker() -> None:
-                # 会话引用跟着结果走：即使中途切了会话，也不能把这一轮写进新会话
-                results.put((current, parent, user_entry, run_turn(messages)))
-
-            threading.Thread(target=worker, name="turn", daemon=True).start()
-
-        def handle(event) -> None:
-            nonlocal state
-            if isinstance(event, Interrupt):
-                cancel.set()
+    def handle(event) -> None:
+        if isinstance(event, Interrupt):
+            if controller.busy:
+                controller.submit(Action("interrupt", client_id="terminal", async_request=True))
                 tui.flash("正在中断…")
-                return
-            if isinstance(event, Exit):
-                state.running = False
-                tui.quit()
-                return
-            if isinstance(event, RotatePreset):
-                # 与 /preset 一致：生成中不允许换配置，避免"命令被拒、快捷键却生效"的割裂
-                if tui.busy:
-                    tui.flash("正在生成中，等本轮结束再切预设")
-                    return
-                rotate_preset()
-                return
-            if isinstance(event, ToggleReasoning):
-                # 与 /show-reasoning 一致：同样在生成中拒绝，保持快捷键与命令同语义
-                if tui.busy:
-                    tui.flash("正在生成中，等本轮结束再切换思考显示")
-                    return
-                toggle_show_reasoning()
-                return
-            if isinstance(event, CancelEdit):
-                target = state.edit_target
-                state.edit_target = None
-                if target is not None:
-                    edit.cancel_edit(state.session, target)
-                    state.pending_parent = target.previous_pending_parent
-                    state.branch_pending = target.previous_branch_pending
-                tui.restore_view()
-                return
-            if isinstance(event, EditSubmit):
-                target = state.edit_target
-                if target is None:
-                    return
-                text = edit.normalize_text(event.text)
-                if edit.is_blank(text):
-                    tui.flash("消息不能为空")
-                    return
-                if not edit.is_changed(target.content, text):
-                    tui.flash("消息未改变")
-                    return
-                try:
-                    result = edit.apply_edit(state.session, target, text)
-                except Exception as exc:
-                    tui.notice(f"[错误] {exc}", console.RED)
-                    return
-                state.edit_target = None
-                state.pending_parent = None
-                state.branch_pending = False
-                tui.end_edit()
-                tui.discard_view()
-                tui.show_branch(state.session, focus_id=result.new_entry_id)
-                tui.flash("编辑成功")
-                return
-            if isinstance(event, ToggleTree):
-                # Esc = 开关会话树。走的就是 /tree 那条路（浮层在 choose() 里阻塞）
-                try:
-                    state = dispatch(state, "/tree", "")
-                except Exception as exc:
-                    tui.notice(f"[错误] {exc}", console.RED)
-                return
-            if isinstance(event, Submit):
-                text = event.text
-                if tui.busy:
-                    tui.flash("正在生成中，等本轮结束或按 Ctrl+C 中断")
-                    return
-                if text.startswith("/"):
-                    parts = text.split(maxsplit=1)
-                    cmd = parts[0]
-                    arg = parts[1].strip() if len(parts) > 1 else ""
-                    try:
-                        state = dispatch(state, cmd, arg)
-                    except NotImplementedError as exc:
-                        tui.notice(f"[提示] {exc}", console.YELLOW)
-                    except Exception as exc:
-                        tui.notice(f"[错误] {exc}", console.RED)
-                    if not state.running:
-                        tui.quit()
-                    return
-                try:
-                    apply_branch(state)
-                    start_turn(text)
-                except Exception as exc:
-                    tui.notice(f"[错误] {exc}", console.RED)
+            return
+        name, payload = None, {}
+        if isinstance(event, Exit):
+            name = "exit"
+        elif isinstance(event, RotatePreset):
+            name = "rotate_preset"
+        elif isinstance(event, ToggleReasoning):
+            name = "show_reasoning"
+        elif isinstance(event, CancelEdit):
+            name = "edit_cancel"
+        elif isinstance(event, EditSubmit):
+            name, payload = "edit_commit", {"text": event.text}
+        elif isinstance(event, ToggleTree):
+            name, payload = "command", {"text": "/tree"}
+        elif isinstance(event, Submit):
+            name, payload = "send", {"text": event.text}
+        if name is not None:
+            result = controller.submit(Action(name, payload, "terminal", async_request=True))
+            # handler 正在主线程的 TUI 输入循环中运行。立即执行终端动作，
+            # 保证 /edit 产生的 edit_target 在同一输入事件的后续按键前可见。
+            controller.pump()
+            if not result.ok:
+                tui.flash(result.message)
 
-        def on_tick() -> None:
-            nonlocal state
-            while True:
-                try:
-                    session, parent, user_entry, result = results.get_nowait()
-                except Empty:
-                    return
-                try:
-                    finish_turn(session, parent, user_entry, result)
-                except Exception as exc:
-                    tui.notice(f"[错误] {exc}", console.RED)
-                tui.set_busy(False)
+    def on_tick() -> None:
+        controller.pump()
+        if tui.busy != controller.busy:
+            tui.set_busy(controller.busy)
+        if not controller.state.running:
+            tui.quit()
 
+    try:
+        print_header(controller.state.session, is_new)
         tui.run(handle, on_tick=on_tick)
     finally:
+        controller.stop()
         api.set_cancel(None)
-        print_resume_hint(state.session)
+        print_resume_hint(controller.state.session)
         tui.stop()
 
 
@@ -487,15 +439,40 @@ def main(argv: list[str] | None = None) -> int:
     assert session is not None
     state = ChatState(session)
     use_tui = not args.plain and stdin_is_tty()
+    controller = None
+    web_server = None
+    if args.webui:
+        # Flask 只在显式开启 WebUI 时导入；默认 CLI 不加载 Web 依赖。
+        try:
+            from chatcli.control import SessionController
+            from chatcli.web.server import WebServer
+            controller = SessionController(state)
+            web_server = WebServer(controller, port=args.webui_port or 8765)
+            web_server.start()
+        except Exception as exc:
+            return _fail(f"WebUI 启动失败：{exc}")
+        print(console.colorize(f"[WebUI] {web_server.url}", console.CYAN), flush=True)
 
-    if use_tui:
-        run_tui(state, is_new)
+    try:
+        if use_tui:
+            run_tui(state, is_new, controller=controller)
+            return 0
+
+        print_header(state.session, is_new)
+        if controller is not None:
+            if stdin_is_tty():
+                run_plain_web(controller)
+            else:
+                print(console.colorize("[提示] 非交互终端：请使用 WebUI，stdin EOF 不会退出。", console.CYAN))
+                run_web_only(controller)
+            controller.stop()
+        else:
+            run_plain(state)
+        print_resume_hint(state.session)
         return 0
-
-    print_header(state.session, is_new)
-    run_plain(state)
-    print_resume_hint(state.session)
-    return 0
+    finally:
+        if web_server is not None:
+            web_server.stop()
 
 
 if __name__ == "__main__":
