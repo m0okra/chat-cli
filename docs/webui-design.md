@@ -166,9 +166,15 @@ SSE 事件至少覆盖：
 - 正在渲染右侧分支时，主干那一列仍贯穿整行，那是留给还没轮到的兄弟分叉点用的；
 - 行宽按该行最右的列算，所以文字左界随层级变化（不是固定对齐的列）；
 - 当前节点（`current`，含 leaf 为空时的「空起点」）画成空心大圆点；hover 时圆点描边让位给行底色（视觉半径变大），当前节点则把中心填实。
+- 行没有常驻底色。指针停在一行的响应区上时，它**所有的祖先**（也就是切过去后会被显示的消息）
+  按原来的活跃分支底色（`--surface-active`）点亮，被 hover 的行自己用深一级的 `--accent-soft`；
+  指针不在任何行上时一行都不亮。两个高亮是同一个交互，所以不可操作的节点（`error` 行、编辑模式下
+  不可编辑的行）自己不亮，也不点亮父链。空起点不是一条消息，父链到它为止（不含），hover 它本身什么也不亮。
 
-实现落在 `chatcli/web/static/app.js` 的 `graphRows()` / `graphSvg()`：前者算每行的列号与
-贯穿列，后者按行的宽高生成一行 `<svg>`。分叉弧、圆心半径、描边重量的几何取自
+实现落在 `chatcli/web/static/app.js` 的 `graphRows()` / `graphSvg()`：前者算每行的列号、
+贯穿列与规范化后的父指针（`parentId`，缺失/悬空的记录都挂到 `"0"`），`showTree()` 据此在
+hover 时沿父指针逐行挂 `.path`，不在前端另存一份父子表。后者按行的宽高生成一行 `<svg>`。
+分叉弧、圆心半径、描边重量的几何取自
 vscode 的 Source Control Graph（`src/vs/workbench/contrib/scm/browser/scmHistory.ts` 的
 `renderSCMHistoryItemGraph`）。行高由 CSS 变量 `--tree-row-h` 统一给出，
 JS 读同一个变量，不另存一份常量。

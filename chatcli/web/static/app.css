@@ -1229,21 +1229,20 @@ a:focus-visible {
 .tree-row.clickable {
   cursor: pointer;
 }
-.tree-row.active {
-  --row-bg: var(--surface-active);
-  --row-fill: var(--surface-active);
-}
+/* 被 hover 的行：指针目标用同色系深一级的 --accent-soft。它的祖先链用
+   --surface-active，而 --soft 与后者只差几个色阶——浅色下几乎看不出指针落在
+   哪一行，深色下还比父链更亮，所以 hover 一律用 --accent-soft。 */
 .tree-row.clickable:hover {
-  --row-bg: var(--soft);
-  --row-fill: var(--soft);
-  color: var(--ink);
-}
-/* 活跃分支的行本来就有底色，hover 再到 --soft 会把那一点绿洗成中性灰
-   （差值只有几个色阶，看上去像失去选中态），所以换成同色系深一级的
-   --accent-soft；非活跃行仍用 --soft。 */
-.tree-row.active.clickable:hover {
   --row-bg: var(--accent-soft);
   --row-fill: var(--accent-soft);
+  color: var(--ink);
+}
+/* 父链：hover 一行的响应区时，它所有的祖先（也就是切过去后会被显示的消息）
+   按原来的活跃分支底色点亮，逐行挂 .path，由 app.js 算出来。行之间没有常驻
+   高亮，指针不在任何行上时一行都不亮。 */
+.tree-row.path {
+  --row-bg: var(--surface-active);
+  --row-fill: var(--surface-active);
 }
 .tree-row.disabled {
   color: var(--ink-dim);

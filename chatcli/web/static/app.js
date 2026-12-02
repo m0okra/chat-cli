@@ -573,9 +573,11 @@
     }
     // 前序 DFS 必须和后端 _tree() 一致（孩子按 id 升序）；入参就是这个顺序，
     // 所以 children 里按到达顺序 push，不再排序。
+    // parentId 是规范化后的父指针（缺失/悬空的记录都挂到了 "0"），hover 走父链
+    // 时直接用它，不用在前端再抄一遍“父节点不存在怎么办”的规则。
     const rows = [];
     const stack = roots
-      .map(node => ({ node, column: 0, gutters: [], extent: 0, root: true }))
+      .map(node => ({ node, column: 0, gutters: [], extent: 0, root: true, parentId: null }))
       .reverse();
     while (stack.length) {
       const frame = stack.pop();
@@ -611,7 +613,7 @@
         }
         let extent = columns[index];
         for (const gutter of gutters) extent = Math.max(extent, gutter);
-        stack.push({ node: kids[index], column: columns[index], gutters: [...gutters], extent });
+        stack.push({ node: kids[index], column: columns[index], gutters: [...gutters], extent, parentId: frame.node.id });
       }
     }
     return rows;
@@ -721,26 +723,66 @@
     ]);
     const list = el('div', { class: 'tree-list' });
     const rowHeight = treeRowHeight();
+    // 行没有常驻高亮：hover 一行的响应区时，把它所有的祖先（切过去后会被显示的
+    // 消息）按原来的活跃分支底色点亮，行自己的 hover 底色用深一级的 --accent-soft。
+    // 两个高亮是同一个交互，所以只有能响应 hover 的行才走这条链——不可操作的节点
+    // （error 行、编辑模式下不可编辑的行）没有指针目标，也就不点亮父链。
+    const rowById = new Map();
+    let pathRows = [];
+    function clearPath() {
+      for (const row of pathRows) row.classList.remove('path');
+      pathRows = [];
+    }
+    function paintPath(nodeId) {
+      clearPath();
+      const seen = new Set([nodeId]);
+      let parentId = rowById.get(nodeId)?.dataset.parentId;
+      while (parentId && parentId !== '0' && !seen.has(parentId)) {
+        seen.add(parentId);
+        const row = rowById.get(parentId);
+        if (!row) break;
+        row.classList.add('path');
+        pathRows.push(row);
+        parentId = row.dataset.parentId;
+      }
+    }
     for (const frame of graphRows(state.session.tree)) {
       const node = frame.node;
       const action = treeAction(node);
       // 整行就是响应区：无描边，所有层级与根行左对齐，缩进只由泳道图宽度体现。
-      list.append(el(action ? 'button' : 'div', {
+      const row = el(action ? 'button' : 'div', {
         type: action ? 'button' : null,
-        class: `tree-row${action ? ' clickable' : ' disabled'}${node.active ? ' active' : ''}${node.current ? ' current' : ''}`,
+        class: `tree-row${action ? ' clickable' : ' disabled'}${node.current ? ' current' : ''}`,
         title: action ? treeActionTitle(node) : null,
         'aria-disabled': action ? null : 'true',
         onclick: action,
-        dataset: { nodeId: node.id },
+        dataset: { nodeId: node.id, parentId: frame.parentId ?? '' },
+        // 键盘走到同一行时也要高亮同一串祖先，所以 focus 跟 hover 绑同一套。
+        ...(action ? {
+          onmouseenter: () => paintPath(node.id),
+          onmouseleave: clearPath,
+          onfocus: () => paintPath(node.id),
+          onblur: clearPath,
+        } : {}),
       }, [
         graphSvg(frame, rowHeight),
         el('span', { class: 'tree-content' }, [
           el('span', { class: 'tree-role', text: `#${node.id} ${node.role}` }),
           el('span', { class: 'tree-preview', title: node.content || '', text: short(node.content) }),
         ]),
-      ]));
+      ]);
+      rowById.set(node.id, row);
+      list.append(row);
     }
+    // 指针离开列表兜底；滚轮/触控板滚动会换掉指针下面的行，而 mouseenter 不一定
+    // 重发，所以滚动后按 :hover 重新对一次，别让父链停在滚走的那一行上。
+    list.addEventListener('mouseleave', clearPath);
     const scroll = el('div', { class: 'tree-scroll' }, [list]);
+    scroll.addEventListener('scroll', () => {
+      const hovered = list.querySelector('.tree-row.clickable:hover');
+      if (hovered) paintPath(hovered.dataset.nodeId);
+      else clearPath();
+    });
     ui.modalBody.append(head, scroll);
     if (focusMode) head.querySelector(`.tree-mode[data-mode="${treeMode}"]`)?.focus();
     requestAnimationFrame(() => { scroll.scrollTop = scrollTop; });

@@ -500,12 +500,11 @@ class SessionController:
                 children[entry.get("parentId")].append(entry)
         for siblings in children.values():
             siblings.sort(key=lambda e: int(e["id"]) if str(e["id"]).isdigit() else 0)
-        active = session.active_ids()
         rows = [{
             # 空起点是真实可选的起点（/tree 0），leaf 为 None 时它就是当前节点；
             # TUI 那边也是用 ◉ 标它，与普通节点的 current 同一套语义。
             "id": "0", "parent_id": None, "role": "root", "content": "仅系统提示词",
-            "depth": 0, "active": session.leaf is None, "editable": False, "current": session.leaf is None,
+            "depth": 0, "editable": False, "current": session.leaf is None,
             "children": len(children.get(None, [])),
         }]
         stack = [(entry, 0) for entry in reversed(children.get(None, []))]
@@ -513,9 +512,8 @@ class SessionController:
             entry, depth = stack.pop()
             public = SessionController._public_entry(entry)
             public.update({
-                "depth": depth + 1, "active": entry["id"] in active,
-                "editable": edit.editable(entry), "children": len(children.get(entry["id"], [])),
-                "current": entry["id"] == session.leaf,
+                "depth": depth + 1, "editable": edit.editable(entry),
+                "children": len(children.get(entry["id"], [])), "current": entry["id"] == session.leaf,
             })
             rows.append(public)
             stack.extend((child, depth + 1) for child in reversed(children.get(entry["id"], [])))

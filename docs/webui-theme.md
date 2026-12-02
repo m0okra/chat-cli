@@ -76,7 +76,7 @@
 | `--surface` | `#fff` | `#171c1e` | 顶栏、卡片、输入区、弹层 |
 | `--surface-sunken` | `#fbfcfc` | `#14191b` | 侧栏 |
 | `--surface-hover` | `#f9fcfa` | `#1d2426` | 白底卡片上的悬停 |
-| `--surface-active` | `#f1f7f3` | `#1f2a28` | 选中行（会话树、预设） |
+| `--surface-active` | `#f1f7f3` | `#1f2a28` | 会话树 hover 行的父链、预设选中行 |
 | `--soft` | `#f0f3f2` | `#222a28` | 控件悬停底色 |
 | `--chip` | `#e9edeb` | `#242c2c` | 计数徽章 |
 | `--line` | `#e7eaeb` | `#262d2e` | 主分隔线 |
@@ -119,7 +119,7 @@
 | `--accent` | `#26776f` | `#2f8f84` | 发送按钮、品牌块、助手头像、开关开启、选中模式条 |
 | `--accent-strong` | `#185d56` | `#3aa599` | 实心强调的 hover，以及"新建会话"文字 |
 | `--accent-ink` | `#26776f` | `#6bc4b4` | 强调文字、焦点圈、选中指示条、会话树泳道图 |
-| `--accent-soft` | `#e8f2ef` | `#1a2b28` | 强调底色（命令补全选中、主导航项） |
+| `--accent-soft` | `#e8f2ef` | `#1a2b28` | 强调底色（命令补全选中、主导航项、会话树被 hover 的行） |
 | `--accent-line` / `--accent-line-strong` | `#a3c2b3` / `#94b8a9` | `#3c5d56` / `#4d8078` | 预设行 hover 描边、输入区聚焦描边 |
 | `--online` / `--glow-online` | `#4d9c7a` / `0 0 0 3px #4d9c7a13` | `#57b58d` / `0 0 0 3px #57b58d1f` | 连接成功状态点及其光晕 |
 | `--on-accent` | `#fff` | `#fff` | 实心强调上的文字 |
