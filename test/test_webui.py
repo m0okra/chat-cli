@@ -153,6 +153,85 @@ class WebUITestBase(unittest.TestCase):
         contents = [e["message"].get("content") for e in self.controller.state.session.entries if e.get("type") == "message"]
         self.assertNotIn("不应写入", contents)
 
+    def test_branch_cancel_leaves_resend_mode(self):
+        self.act("send", {"text": "原始问题"})
+        self.controller.drain_until_idle()
+        leaf = self.controller.state.session.leaf
+        self.act("branch_prefill", {"node_id": "1", "base_version": self.controller.version})
+        local = self.controller.snapshot(self.client)["local"]
+        self.assertTrue(local["branch_pending"])
+        self.assertEqual(local["prefill"], "原始问题")
+        result = self.act("branch_cancel")
+        self.assertTrue(result.ok, result.message)
+        self.assertEqual(result.message, "已离开重新发送模式")
+        local = self.controller.snapshot(self.client)["local"]
+        self.assertFalse(local["branch_pending"])
+        self.assertIsNone(local["pending_parent"])
+        self.assertEqual(local["prefill"], "")
+        # 模式已退出：下一条消息正常接在活动 leaf 后面，不再从 user 的父节点分叉。
+        self.act("send", {"text": "继续追问"})
+        self.controller.drain_until_idle()
+        added = next(e for e in self.controller.state.session.entries if e.get("type") == "message" and e["message"].get("content") == "继续追问")
+        self.assertEqual(added["parentId"], leaf)
+
+    def test_webui_pending_branch_truncates_terminal_transcript(self):
+        """回归：WebUI 重新发送把 leaf 拉回父节点后，TUI 必须收回旧分支尾巴。
+
+        转录区是增量追加的，如果不重画，旧 leaf 之前那段会和新消息拼在一起，
+        屏幕内容与实际分支不一致。
+        """
+
+        class RecordingTui:
+            def __init__(self):
+                self.log = []
+
+            def message(self, role, text=""):
+                self.log.append(("message", role, text))
+
+            def streaming_message(self):
+                outer = self
+
+                class Handle:
+                    def append(self, text, reasoning=False):
+                        outer.log.append(("stream", text))
+
+                    def end(self):
+                        pass
+
+                return Handle()
+
+            def set_busy(self, busy):
+                pass
+
+            def clear_transcript(self):
+                self.log.append("clear")
+                return True
+
+            def replay_branch(self, session, focus_id=None):
+                ids = tuple(e["id"] for e in session.path_entries())
+                self.log.append(("replay", focus_id, ids))
+
+        tui = RecordingTui()
+        self.controller.bind_terminal_tui(tui)
+        self.act("send", {"text": "第一问"})
+        self.controller.drain_until_idle()
+        self.act("send", {"text": "第二问"})
+        self.controller.drain_until_idle()
+        # #1 第一问 / #2 回答 / #3 第二问 / #4 回答
+        self.act("branch_prefill", {"node_id": "3", "base_version": self.controller.version})
+        start = len(tui.log)
+        self.act("send", {"text": "重发的第二问"})
+        self.controller.drain_until_idle()
+        tail = tui.log[start:]
+        # 先把画面截到分叉点 #2（只剩 #1 #2），然后才追加重发的新消息。
+        self.assertEqual(tail[0], "clear")
+        self.assertEqual(tail[1], ("replay", "2", ("1", "2")))
+        self.assertEqual(tail[2], ("message", "user", "重发的第二问"))
+        path = self.controller.state.session.path_entries()
+        # 新消息确实接在分叉点 #2 上，路径上不再有旧回答。
+        self.assertEqual([e["message"].get("content") for e in path], ["第一问", "你好，世界", "重发的第二问", "你好，世界"])
+        self.assertEqual(path[2]["parentId"], "2")
+
     def test_edit_copies_descendants_and_rejects_stale_version(self):
         self.act("send", {"text": "原始问题"})
         self.controller.drain_until_idle()

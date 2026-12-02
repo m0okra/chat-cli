@@ -108,7 +108,7 @@
     const stats = isStreaming ? '' : message.stats;
     const tools = el('div', { class: 'message-tools' });
     if (message.id && !isStreaming && !state.generation.active) {
-      if (role === 'user') tools.append(button('从此重发', () => branchPrefill(message.id), ''));
+      if (role === 'user') tools.append(button('重新发送', () => branchPrefill(message.id), ''));
       tools.append(button('编辑', () => beginEdit(message.id), ''));
       tools.append(button('复制', () => copyText(message.content), ''));
     }
@@ -164,8 +164,8 @@
     const local = state.local;
     ui.local.replaceChildren();
     if (local.branch_pending) {
-      ui.local.append(el('span', { text: `待分叉：发送下一条消息将从 ${local.pending_parent ? `#${local.pending_parent}` : '空起点'} 创建新分支。` }));
-      ui.local.append(button('取消定位', () => action('branch_cancel'), ''));
+      ui.local.append(el('span', { text: `待分叉：发送本条消息将从 ${local.pending_parent ? `#${local.pending_parent}` : '空起点'} 创建新分支。` }));
+      ui.local.append(button('离开重新发送模式', () => leaveResendMode(), ''));
       ui.local.classList.remove('hidden');
     } else ui.local.classList.add('hidden');
     if (local.edit && !editing) editing = { ...local.edit };
@@ -588,6 +588,15 @@
   async function branchPrefill(nodeId) {
     const result = await action('branch_prefill', { node_id: nodeId, base_version: state.version });
     if (result) { closeModal(); ui.input.value = result.prefill || ''; ui.input.focus(); resizeInput(); await sync(); }
+  }
+  async function leaveResendMode() {
+    // 先等服务端确认退出待分叉，再清空草稿：取消失败（忙/版本冲突）时输入框必须原样保留。
+    const result = await action('branch_cancel');
+    if (!result) return;
+    ui.input.value = '';
+    hideSuggestions();
+    resizeInput();
+    ui.input.focus();
   }
   async function beginEdit(nodeId) {
     const result = await action('edit_begin', { node_id: nodeId, base_version: state.version });

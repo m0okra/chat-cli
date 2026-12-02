@@ -716,11 +716,19 @@ class SessionController:
                 return self._fail(
                     action, "共享分支已变化，待分叉定位已取消；请确认后重新发送", 409, "stale"
                 )
-            self.state.session.set_leaf(ctx.pending_parent)
+            parent = ctx.pending_parent
+            previous_leaf = self.state.session.leaf
+            self.state.session.set_leaf(parent)
             ctx.branch_pending = False
             ctx.pending_parent = None
             ctx.prefill = ""
             ctx.base_version = None
+            if parent != previous_leaf and self._terminal_tui is not None:
+                # 转录区是增量追加的：leaf 被拉回父节点后，旧分支从父节点到旧 leaf 的那段
+                # 内容必须收回，否则新消息会接在已废弃的历史后面（WebUI 重新发送时的漂移）。
+                # 终端自己的 /tree 重发已在选择时把画面预览到父节点，leaf 没动，这里不重画。
+                self._terminal_tui.clear_transcript()
+                self._terminal_tui.replay_branch(self.state.session, focus_id=parent)
         pending = self._begin_turn(action, text)
         self._result(action, ActionResult(True, 202, "消息已发送", "message_started", {"entry_id": pending.user_entry["id"]}))
 
@@ -951,7 +959,7 @@ class SessionController:
     def _branch_cancel(self, action: Action) -> None:
         ctx = self.context(action.client_id)
         ctx.branch_pending, ctx.pending_parent, ctx.prefill, ctx.base_version = False, None, "", None
-        self._result(action, ActionResult(True, 200, "已取消待分叉定位", "local_context"))
+        self._result(action, ActionResult(True, 200, "已离开重新发送模式", "local_context"))
 
     def _edit_begin(self, action: Action, node_id: str) -> None:
         entry = self.state.session.by_id.get(node_id)
