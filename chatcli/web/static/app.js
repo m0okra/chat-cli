@@ -11,6 +11,7 @@
     input: $('message-input'), send: $('send-button'), interrupt: $('interrupt-button'), version: $('version-label'),
     local: $('local-context'), suggestions: $('command-suggestions'), composerHint: $('composer-hint'),
     thinking: $('thinking-toggle'), reasoning: $('reasoning-toggle'), backdrop: $('modal-backdrop'),
+    theme: $('theme-toggle'),
     modalTitle: $('modal-title'), modalBody: $('modal-body'), modalFooter: $('modal-footer'),
     query: $('query-panel'), queryContent: $('query-content'), toasts: $('toast-region'),
   };
@@ -45,6 +46,40 @@
   const escapeHTML = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const short = (text, length = 80) => String(text || '').replace(/\s+/g, ' ').trim().slice(0, length) || '(空消息)';
   const phaseText = { idle: '就绪', waiting: '等待模型…', thinking: '思考中…', answering: '回答中…' };
+
+  // ---- 夜间模式 ----------------------------------------------------------
+  // 纯前端本地视觉状态：不进 /api/state、不写会话文件、不影响任何共享状态。
+  // 首帧主题由 index.html 的内联脚本确定，这里只负责切换、记忆与跨标签同步。
+  const THEME_KEY = 'chatcli.theme';
+  const THEME_SWITCH_MS = 380; // 350ms 过渡 + 缓冲，与 app.css 的 .theme-switching 一致
+  const darkMedia = globalThis.matchMedia('(prefers-color-scheme: dark)');
+  let themeTimer = null;
+
+  function readStoredTheme() {
+    try {
+      const value = localStorage.getItem(THEME_KEY);
+      return value === 'dark' || value === 'light' ? value : null;
+    } catch { return null; }
+  }
+  const isDark = () => document.documentElement.dataset.theme === 'dark';
+  function syncThemeButton() {
+    const dark = isDark();
+    const label = dark ? '切换到日间模式' : '切换到夜间模式';
+    ui.theme.setAttribute('aria-checked', String(dark));
+    ui.theme.setAttribute('aria-label', label);
+    ui.theme.title = label;
+  }
+  function applyTheme(next, { animate = true } = {}) {
+    const root = document.documentElement;
+    if (isDark() === (next === 'dark')) return;
+    clearTimeout(themeTimer);
+    // 先挂过渡类再改主题：两次修改在同一次样式重算里生效，浏览器会按新值过渡。
+    if (animate) root.classList.add('theme-switching');
+    root.dataset.theme = next;
+    syncThemeButton();
+    if (!animate) return;
+    themeTimer = setTimeout(() => root.classList.remove('theme-switching'), THEME_SWITCH_MS);
+  }
 
   function toast(message, level = 'info', timeout = 4600) {
     if (!message) return;
@@ -819,6 +854,20 @@
   ui.interrupt.onclick = () => action('interrupt');
   ui.thinking.onclick = () => action('think', { enabled: !state.settings.thinking });
   ui.reasoning.onclick = () => action('show_reasoning', { enabled: !state.settings.show_reasoning });
+  ui.theme.onclick = () => {
+    const next = isDark() ? 'light' : 'dark';
+    applyTheme(next);
+    try { localStorage.setItem(THEME_KEY, next); } catch { /* 隐私模式下忽略 */ }
+  };
+  // 没手动选过时跟随系统；选过就以本地记忆为准。
+  darkMedia.addEventListener('change', event => {
+    if (!readStoredTheme()) applyTheme(event.matches ? 'dark' : 'light');
+  });
+  // 多标签页同步：storage 事件不会在触发它的标签页本身触发，所以不会和自己的点击相互覆盖。
+  window.addEventListener('storage', event => {
+    if (event.key !== THEME_KEY) return;
+    applyTheme(event.newValue === 'dark' ? 'dark' : 'light');
+  });
   $('modal-close').onclick = () => { if (modalKind === 'edit-message' && editing) toast('编辑上下文已保留，可稍后从“编辑历史”继续。'); closeModal(); };
   ui.backdrop.addEventListener('click', event => { if (event.target === ui.backdrop) closeModal(); });
   $('query-close').onclick = () => ui.query.classList.add('hidden');
@@ -828,6 +877,8 @@
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); ui.input.focus(); }
   });
 
+  // 首帧的 data-theme 已由 head 里的内联脚本写好，这里只需把按钮的 aria 状态补上。
+  syncThemeButton();
   (async function start() {
     try { await loadState({ newClient: !clientId }); connectEvents(); }
     catch (error) { setConnection(false, '已断开'); toast(`无法加载 WebUI：${error.message}`, 'error', 12000); connectEvents(); }

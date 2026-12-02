@@ -10,24 +10,138 @@
   --text-title: 20px;
   --text-display-sm: 28px;
   --text-display: 32px;
-  --paper: #f8f9fb;
-  --white: #fff;
-  --ink: #22282c;
-  --muted: #7b848b;
-  --faint: #a6afb5;
+  /* 配色 token：浅色即默认值，深色只在 [data-theme="dark"] 里整组覆盖。
+     组件里禁止再出现颜色字面量，新组件只能引用这里的 token。 */
+  --paper: #f8f9fb;              /* 页面底 */
+  --surface: #fff;               /* 顶栏 / 卡片 / 输入区 / 弹层 */
+  --surface-sunken: #fbfcfc;     /* 侧栏 */
+  --surface-hover: #f9fcfa;
+  --surface-active: #f1f7f3;
+  --soft: #f0f3f2;               /* 白底上的悬停底色 */
+  --chip: #e9edeb;
   --line: #e7eaeb;
-  --soft: #f0f3f2;
-  --teal: #26776f;
-  --teal-dark: #185d56;
-  --teal-soft: #e8f2ef;
-  --orange: #b97841;
-  --red: #b65252;
-  --shadow: 0 16px 60px #253b3414;
+  --line-soft: #eff2ef;
+  --control-line: #d6dfda;       /* 控件描边 */
+  --rule: #e2e9e4;               /* 思考块竖线 */
+  --rule-hover: #cfdad2;
+  --guide: #c2cfc7;              /* 会话树分支线 */
+  --separator: #c0c8c3;
+  --switch-track: #e0e5e2;
+  --switch-knob: #fff;
+  --scroll-thumb: #d3ddd7;
+  --scroll-thumb-hover: #b8c9bf;
+  /* 字色阶梯：自上而下逐级变淡，按角色取最接近的一级，不要随手新建 */
+  --ink-title: #2f3b36;
+  --ink: #22282c;
+  --ink-body: #303d37;
+  --ink-label: #42504a;
+  --ink-soft: #52605a;
+  --ink-control: #56675e;
+  --ink-subtle: #65756b;
+  --muted: #7b848b;
+  --ink-faint: #87948b;
+  --ink-dim: #98a29c;
+  --faint: #a3ada8;
+  --ghost: #b7c0bb;
+  --icon: #728a82;
+  /* 强调色：--accent 是实心底色（上面放 white），--accent-ink 是底色上的强调文字 */
+  --accent: #26776f;
+  --accent-strong: #185d56;
+  --accent-ink: #26776f;
+  --accent-soft: #e8f2ef;
+  --accent-line: #a3c2b3;
+  --accent-line-strong: #94b8a9;
+  --online: #4d9c7a;
+  --on-accent: #fff;
+  --warn: #b97841;
+  --warn-ink: #a56248;
+  --warn-line: #e3c7bb;
+  --warn-line-soft: #e9dccc;
+  --warn-bg: #fff8f5;
+  --danger: #b65252;
+  --danger-line: #f0dede;
+  --danger-bg: #fff9f8;
+  --notice-bg: #f0f7f2;
+  --notice-line: #d9e8de;
+  --shadow-lg: 0 16px 60px #253b3414;
+  --shadow-pop: 0 -10px 34px #253b3417;
+  --shadow-toast: 0 8px 30px #1c382214;
+  --shadow-composer: 0 5px 24px #223b2e07;
+  --shadow-composer-focus: 0 5px 24px #26776f0b;
+  --glow-online: 0 0 0 3px #4d9c7a13;
+  --scrim: #1d322a38;
+  --edge: #ffffff60;
+  --knob-shadow: 0 1px 2px #0001;
   --sidebar: 242px;
+  color-scheme: light;
   font-family: var(--font-ui);
   color: var(--ink);
   background: var(--paper);
   font-synthesis: none;
+}
+/* 夜间模式：只覆盖颜色，排版、尺寸、动效参数一律不动。
+   字色阶梯整体反相但保留相对层级：越靠前越亮。
+   强调色拆成两级——实心底色要压暗才配得上白字，底色上的强调文字要提亮才够对比。 */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #101415;
+  --surface: #171c1e;
+  --surface-sunken: #14191b;
+  --surface-hover: #1d2426;
+  --surface-active: #1f2a28;
+  --soft: #222a28;
+  --chip: #242c2c;
+  --line: #262d2e;
+  --line-soft: #212729;
+  --control-line: #2e3739;
+  --rule: #2b3432;
+  --rule-hover: #3b4744;
+  --guide: #39443f;
+  --separator: #46514c;
+  --switch-track: #2b3332;
+  --switch-knob: #d6dedb;
+  --scroll-thumb: #3a4442;
+  --scroll-thumb-hover: #4c5855;
+  --ink-title: #f0f4f2;
+  --ink: #e6ebe9;
+  --ink-body: #dde4e1;
+  --ink-label: #cbd4d1;
+  --ink-soft: #b9c3bf;
+  --ink-control: #aab5b1;
+  --ink-subtle: #9aa5a1;
+  --muted: #8d9794;
+  --ink-faint: #868f8b;
+  --ink-dim: #7e8783;
+  --faint: #757e7a;
+  --ghost: #4c5653;
+  --icon: #82a099;
+  --accent: #2f8f84;
+  --accent-strong: #3aa599;
+  --accent-ink: #6bc4b4;
+  --accent-soft: #1a2b28;
+  --accent-line: #3c5d56;
+  --accent-line-strong: #4d8078;
+  --online: #57b58d;
+  --on-accent: #fff;
+  --warn: #d29a64;
+  --warn-ink: #d29577;
+  --warn-line: #4a3327;
+  --warn-line-soft: #4a3a22;
+  --warn-bg: #241a16;
+  --danger: #e07a7a;
+  --danger-line: #462a2a;
+  --danger-bg: #241818;
+  --notice-bg: #16211d;
+  --notice-line: #26362f;
+  --shadow-lg: 0 20px 64px #00000066;
+  --shadow-pop: 0 -10px 34px #00000073;
+  --shadow-toast: 0 8px 30px #00000059;
+  --shadow-composer: 0 6px 26px #0000003d;
+  --shadow-composer-focus: 0 6px 26px #2f8f8426;
+  --glow-online: 0 0 0 3px #57b58d1f;
+  --scrim: #04090a99;
+  --edge: #ffffff14;
+  --knob-shadow: 0 1px 3px #00000066;
 }
 * {
   box-sizing: border-box;
@@ -51,7 +165,7 @@ button:focus-visible,
 textarea:focus-visible,
 input:focus-visible,
 a:focus-visible {
-  outline: 2px solid var(--teal);
+  outline: 2px solid var(--accent-ink);
   outline-offset: 3px;
 }
 .hidden {
@@ -69,7 +183,7 @@ a:focus-visible {
   align-items: center;
   border-bottom: 1px solid var(--line);
   padding: 0 28px;
-  background: var(--white);
+  background: var(--surface);
   gap: 36px;
 }
 .brand {
@@ -88,9 +202,9 @@ a:focus-visible {
   place-items: center;
   width: 32px;
   height: 32px;
-  background: var(--teal);
+  background: var(--accent);
   border-radius: 9px;
-  color: white;
+  color: var(--on-accent);
   font-size: 1.25em;
   line-height: 1;
 }
@@ -139,7 +253,7 @@ a:focus-visible {
   border: 1px solid var(--line);
   border-radius: 5px;
   margin-right: 10px;
-  color: #59635f;
+  color: var(--ink-control);
   max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -149,21 +263,71 @@ a:focus-visible {
   height: 6px;
   display: inline-block;
   border-radius: 50%;
-  background: #b7c0bb;
+  background: var(--ghost);
   flex-shrink: 0;
 }
 .status-dot.online {
-  background: #4d9c7a;
-  box-shadow: 0 0 0 3px #4d9c7a13;
+  background: var(--online);
+  box-shadow: var(--glow-online);
 }
 .status-dot.offline {
-  background: var(--red);
+  background: var(--danger);
 }
 .divider {
   height: 14px;
   width: 1px;
   background: var(--line);
   margin: 0 6px;
+}
+/* 夜间模式开关：图标表示“点下去会进入的模式”，白天显月亮、夜间显太阳。
+   两个字形堆在同一个网格单元里交叉淡入淡出，不产生跳动或位移。 */
+.theme-toggle {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  transition: background 0.12s, color 0.12s;
+}
+.theme-toggle:hover {
+  background: var(--soft);
+  color: var(--accent-ink);
+}
+/* 图标用内联 SVG 而不是 ☀/☾ 字形：字形的描边重量和左右边界不在字体间稳定，
+   一粗一细、一月偏右，没法靠 font-size 调平。两条同描边的路径则完全对齐。 */
+.theme-toggle .glyph {
+  grid-area: 1 / 1;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: opacity 0.3s ease, transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+/* 字形可见性由根上的 data-theme 驱动，而不是 aria-checked：
+   前者在首帧前就已就位，不会出现“深色页面里先显错图标”的扑一下。 */
+.theme-toggle .glyph-moon {
+  opacity: 1;
+  transform: none;
+}
+.theme-toggle .glyph-sun {
+  opacity: 0;
+  transform: rotate(60deg) scale(0.6);
+}
+:root[data-theme="dark"] .theme-toggle .glyph-moon {
+  opacity: 0;
+  transform: rotate(-60deg) scale(0.6);
+}
+:root[data-theme="dark"] .theme-toggle .glyph-sun {
+  opacity: 1;
+  transform: none;
 }
 .workspace {
   display: grid;
@@ -174,7 +338,7 @@ a:focus-visible {
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--line);
-  background: #fbfcfc;
+  background: var(--surface-sunken);
   padding: 29px 16px 19px;
 }
 .sidebar-section {
@@ -193,7 +357,7 @@ a:focus-visible {
 .nav-action {
   border: 0;
   background: transparent;
-  color: #525e5b;
+  color: var(--ink-soft);
   padding: 10px 12px;
   border-radius: 6px;
   text-align: left;
@@ -209,8 +373,8 @@ a:focus-visible {
   color: var(--ink);
 }
 .nav-action.primary {
-  color: var(--teal-dark);
-  background: var(--teal-soft);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
   font-weight: 600;
 }
 .nav-action .icon {
@@ -218,20 +382,20 @@ a:focus-visible {
   line-height: 14px;
   width: 16px;
   text-align: center;
-  color: #728a82;
+  color: var(--icon);
   font-weight: 400;
 }
 .nav-action kbd {
   margin-left: auto;
   font-size: var(--text-micro);
-  color: #84918c;
+  color: var(--ink-faint);
   background: transparent;
   border: 0;
 }
 .count {
   margin-left: auto;
-  background: #e9edeb;
-  color: #78847f;
+  background: var(--chip);
+  color: var(--muted);
   border-radius: 10px;
   min-width: 20px;
   text-align: center;
@@ -254,7 +418,7 @@ a:focus-visible {
   align-items: center;
   justify-content: space-between;
   font-size: var(--text-small);
-  color: #59645f;
+  color: var(--ink-control);
   padding: 6px 12px;
 }
 .switch {
@@ -262,8 +426,8 @@ a:focus-visible {
   height: 17px;
   padding: 2px;
   border-radius: 20px;
-  border: 1px solid #d8dfdb;
-  background: #e0e5e2;
+  border: 1px solid var(--control-line);
+  background: var(--switch-track);
   transition: background 0.15s;
 }
 .switch span {
@@ -271,13 +435,13 @@ a:focus-visible {
   width: 11px;
   height: 11px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px #0001;
+  background: var(--switch-knob);
+  box-shadow: var(--knob-shadow);
   transition: transform 0.15s;
 }
 .switch[aria-checked="true"] {
-  background: var(--teal);
-  border-color: var(--teal);
+  background: var(--accent);
+  border-color: var(--accent);
 }
 .switch[aria-checked="true"] span {
   transform: translateX(12px);
@@ -293,14 +457,14 @@ a:focus-visible {
   justify-content: space-between;
 }
 .text-action:hover {
-  color: var(--teal);
+  color: var(--accent-ink);
 }
 .sidebar-bottom {
   margin-top: auto;
 }
 .local-note {
   font-size: var(--text-micro);
-  color: #97a19c;
+  color: var(--ink-dim);
   display: flex;
   align-items: center;
   gap: 7px;
@@ -335,11 +499,11 @@ a:focus-visible {
 .live-dot {
   width: 5px;
   height: 5px;
-  background: var(--teal);
+  background: var(--accent-ink);
   border-radius: 50%;
 }
 .meta-separator {
-  color: #c0c8c3;
+  color: var(--separator);
   margin: 0 4px;
 }
 .quiet-button {
@@ -350,7 +514,7 @@ a:focus-visible {
   padding: 6px 0;
 }
 .quiet-button:hover {
-  color: var(--teal);
+  color: var(--accent-ink);
 }
 .transcript {
   flex: 1;
@@ -372,7 +536,7 @@ a:focus-visible {
 }
 .welcome-symbol {
   display: block;
-  color: var(--teal);
+  color: var(--accent-ink);
   font-size: 2.5em;
   line-height: 1;
   margin-bottom: 25px;
@@ -381,7 +545,7 @@ a:focus-visible {
   font-size: var(--text-display);
   font-weight: 500;
   letter-spacing: -1.2px;
-  color: #2f3b36;
+  color: var(--ink-title);
   margin: 13px 0 16px;
 }
 .welcome > p:not(.eyebrow) {
@@ -393,13 +557,13 @@ a:focus-visible {
   gap: 20px;
   font-size: var(--text-micro);
   margin-top: 36px;
-  color: #98a19c;
+  color: var(--ink-dim);
 }
 .welcome-hints kbd {
   font-size: var(--text-micro);
-  border: 1px solid #dfe5e0;
+  border: 1px solid var(--control-line);
   border-radius: 3px;
-  background: #fff;
+  background: var(--surface);
   padding: 3px 5px;
   margin-right: 4px;
 }
@@ -414,17 +578,17 @@ a:focus-visible {
   font-size: var(--text-micro);
   width: 29px;
   height: 29px;
-  border: 1px solid #dce5df;
+  border: 1px solid var(--control-line);
   border-radius: 50%;
   display: grid;
   place-items: center;
-  color: #6c8278;
-  background: #f5f9f6;
+  color: var(--icon);
+  background: var(--surface-hover);
 }
 .message.assistant .message-role {
-  background: var(--teal);
-  color: #fff;
-  border-color: var(--teal);
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
   font-size: calc(var(--text-micro) * 1.25);
 }
 .message-main {
@@ -438,20 +602,20 @@ a:focus-visible {
   font-size: var(--text-small);
   font-weight: 600;
   margin-bottom: 10px;
-  color: #42504a;
+  color: var(--ink-label);
 }
 .message-label .node-id {
   font-family: var(--font-mono);
   font-size: var(--text-micro);
-  color: #a2aca6;
+  color: var(--faint);
   font-weight: 400;
 }
 .message-label .badge {
   font-size: var(--text-micro);
   font-weight: 500;
-  color: var(--orange);
+  color: var(--warn);
   padding: 2px 5px;
-  border: 1px solid #e9dccc;
+  border: 1px solid var(--warn-line-soft);
   border-radius: 3px;
 }
 .message-content {
@@ -459,10 +623,10 @@ a:focus-visible {
   overflow-wrap: anywhere;
   font-size: var(--text-body);
   line-height: 1.85;
-  color: #303d37;
+  color: var(--ink-body);
 }
 .message.user .message-content {
-  color: #52605a;
+  color: var(--ink-soft);
 }
 .message-footer {
   display: flex;
@@ -474,7 +638,7 @@ a:focus-visible {
 }
 .message-stats {
   font-size: var(--text-micro);
-  color: #a0aaa4;
+  color: var(--faint);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -492,14 +656,14 @@ a:focus-visible {
 }
 .message-tools button {
   font-size: var(--text-micro);
-  color: #86968c;
+  color: var(--ink-faint);
   border: 0;
   background: none;
   padding: 2px;
   white-space: nowrap;
 }
 .message-tools button:hover {
-  color: var(--teal);
+  color: var(--accent-ink);
 }
 /* 思考块：竖线是独立的 grid item，标题行 line-height:1 让行盒等于字面框。
    如果竖线画在 border-left 上（行盒 = 含上下半行距的 1.36em），它必然被字体
@@ -517,12 +681,12 @@ a:focus-visible {
   grid-column: 1;
   grid-row: 1 / span 2;
   align-self: stretch;
-  background: #e2e9e4;
+  background: var(--rule);
   border-radius: 1px;
   transition: background-color 0.12s;
 }
 .reasoning:hover .reasoning-rule {
-  background: #cfdad2;
+  background: var(--rule-hover);
 }
 .reasoning-head {
   grid-column: 2;
@@ -536,7 +700,7 @@ a:focus-visible {
   font: inherit;
   font-size: var(--text-micro);
   line-height: 1;
-  color: #8b9990;
+  color: var(--ink-faint);
   text-align: left;
   cursor: pointer;
   user-select: none;
@@ -549,7 +713,7 @@ a:focus-visible {
   inset: -6px 0;
 }
 .reasoning:hover .reasoning-head {
-  color: var(--teal);
+  color: var(--accent-ink);
 }
 /* 展开动画：grid-template-rows 0fr → 1fr，内层 overflow 让轨道能收到 0。 */
 .reasoning-body {
@@ -566,7 +730,7 @@ a:focus-visible {
 }
 .reasoning-text {
   font-size: var(--text-small);
-  color: #87948b;
+  color: var(--ink-faint);
   white-space: pre-wrap;
   line-height: 1.8;
   margin-top: 9px;
@@ -575,22 +739,22 @@ a:focus-visible {
 }
 .interrupted-note {
   font-size: var(--text-micro);
-  color: var(--orange);
+  color: var(--warn);
   margin-top: 9px;
 }
 .error-message {
-  border: 1px solid #f0dede;
-  background: #fff9f8;
+  border: 1px solid var(--danger-line);
+  background: var(--danger-bg);
   padding: 14px;
   border-radius: 5px;
-  color: var(--red);
+  color: var(--danger);
   font-size: var(--text-control);
   white-space: pre-wrap;
   margin-bottom: 28px;
 }
 .streaming-cursor:after {
   content: "▍";
-  color: var(--teal);
+  color: var(--accent-ink);
   font-size: 0.9em;
   margin-left: 3px;
   animation: blink 1s infinite;
@@ -604,15 +768,15 @@ a:focus-visible {
   position: relative;
 }
 .composer {
-  border: 1px solid #dbe2dd;
+  border: 1px solid var(--control-line);
   border-radius: 10px;
-  background: #fff;
-  box-shadow: 0 5px 24px #223b2e07;
+  background: var(--surface);
+  box-shadow: var(--shadow-composer);
   transition: border 0.15s;
 }
 .composer:focus-within {
-  border-color: #94b8a9;
-  box-shadow: 0 5px 24px #26776f0b;
+  border-color: var(--accent-line-strong);
+  box-shadow: var(--shadow-composer-focus);
 }
 .composer textarea {
   border: 0;
@@ -629,7 +793,7 @@ a:focus-visible {
   display: block;
 }
 .composer textarea::placeholder {
-  color: #a1aba5;
+  color: var(--faint);
 }
 .composer-bottom {
   display: flex;
@@ -639,13 +803,13 @@ a:focus-visible {
 }
 .composer-hint {
   font-size: var(--text-micro);
-  color: #a0aaa4;
+  color: var(--faint);
   display: flex;
   align-items: center;
   gap: 7px;
 }
 .prompt-indicator {
-  color: var(--teal);
+  color: var(--accent-ink);
   font-size: 1.25em;
 }
 .composer-actions {
@@ -657,25 +821,25 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: 14px;
-  background: var(--teal);
-  border: 1px solid var(--teal);
-  color: white;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  color: var(--on-accent);
   border-radius: 5px;
   padding: 7px 11px;
   font-size: var(--text-small);
   transition: background 0.12s;
 }
 .send-button:hover {
-  background: var(--teal-dark);
+  background: var(--accent-strong);
 }
 .send-button span:last-child {
   font-size: 1.5em;
   line-height: 13px;
 }
 .interrupt-button {
-  border: 1px solid #e3c7bb;
-  background: #fff8f5;
-  color: #a56248;
+  border: 1px solid var(--warn-line);
+  background: var(--warn-bg);
+  color: var(--warn-ink);
   border-radius: 5px;
   padding: 8px 11px;
   font-size: var(--text-micro);
@@ -684,16 +848,16 @@ a:focus-visible {
   display: flex;
   justify-content: space-between;
   font-size: var(--text-micro);
-  color: #a5afa9;
+  color: var(--faint);
   padding: 9px 3px 0;
 }
 .local-context {
-  border: 1px solid #d9e8de;
-  background: #f0f7f2;
+  border: 1px solid var(--notice-line);
+  background: var(--notice-bg);
   padding: 10px 14px;
   border-radius: 6px 6px 0 0;
   font-size: var(--text-small);
-  color: #54715f;
+  color: var(--ink-control);
   margin-bottom: -1px;
   display: flex;
   align-items: center;
@@ -703,7 +867,7 @@ a:focus-visible {
 .local-context button {
   border: 0;
   background: none;
-  color: var(--teal);
+  color: var(--accent-ink);
   font-size: var(--text-micro);
 }
 .command-suggestions {
@@ -714,14 +878,14 @@ a:focus-visible {
   max-height: 260px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 8px;
-  box-shadow: 0 -10px 34px #253b3417;
+  box-shadow: var(--shadow-pop);
   padding: 6px;
   z-index: 8;
   scrollbar-width: thin;
-  scrollbar-color: #cbd7d0 transparent;
+  scrollbar-color: var(--scroll-thumb) transparent;
 }
 .command-suggestions::-webkit-scrollbar {
   width: 8px;
@@ -730,12 +894,12 @@ a:focus-visible {
   background: transparent;
 }
 .command-suggestions::-webkit-scrollbar-thumb {
-  background: #d3ddd7;
-  border: 2px solid #fff;
+  background: var(--scroll-thumb);
+  border: 2px solid var(--surface);
   border-radius: 8px;
 }
 .command-suggestions::-webkit-scrollbar-thumb:hover {
-  background: #b8c9bf;
+  background: var(--scroll-thumb-hover);
 }
 .command-suggestion {
   display: flex;
@@ -752,15 +916,15 @@ a:focus-visible {
 }
 .command-suggestion:hover,
 .command-suggestion.active {
-  background: var(--teal-soft);
+  background: var(--accent-soft);
 }
 .command-suggestion.active {
-  box-shadow: inset 2px 0 0 var(--teal);
+  box-shadow: inset 2px 0 0 var(--accent-ink);
 }
 .command-suggestion code {
   font-family: var(--font-mono);
   font-size: var(--text-small);
-  color: var(--teal);
+  color: var(--accent-ink);
   min-width: 132px;
 }
 .command-suggestion span {
@@ -774,7 +938,7 @@ a:focus-visible {
   position: fixed;
   inset: 0;
   z-index: 10;
-  background: #1d322a38;
+  background: var(--scrim);
   backdrop-filter: blur(3px);
   display: flex;
   align-items: center;
@@ -782,12 +946,12 @@ a:focus-visible {
   padding: 30px;
 }
 .modal {
-  background: #fff;
+  background: var(--surface);
   width: min(760px, 100%);
   max-height: 85vh;
-  border: 1px solid #ffffff60;
+  border: 1px solid var(--edge);
   border-radius: 11px;
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-lg);
   display: flex;
   flex-direction: column;
   animation: appear 0.15s ease;
@@ -814,7 +978,7 @@ a:focus-visible {
   padding: 3px;
 }
 .icon-button:hover {
-  color: var(--teal);
+  color: var(--accent-ink);
 }
 .modal-body {
   padding: 22px 28px;
@@ -830,27 +994,27 @@ a:focus-visible {
   border-top: 1px solid var(--line);
 }
 .button {
-  border: 1px solid #d6dfda;
-  background: #fff;
+  border: 1px solid var(--control-line);
+  background: var(--surface);
   border-radius: 5px;
   padding: 8px 15px;
   font-size: var(--text-small);
-  color: #56675e;
+  color: var(--ink-control);
 }
 .button:hover {
   background: var(--soft);
 }
 .button.primary {
-  background: var(--teal);
-  color: #fff;
-  border-color: var(--teal);
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
 }
 .button.primary:hover {
-  background: var(--teal-dark);
+  background: var(--accent-strong);
 }
 .button.danger {
-  color: var(--red);
-  border-color: #eddddd;
+  color: var(--danger);
+  border-color: var(--danger-line);
 }
 .button.small {
   padding: 5px 9px;
@@ -866,7 +1030,7 @@ a:focus-visible {
   gap: 12px;
   align-items: center;
   padding: 13px 8px;
-  border-bottom: 1px solid #eff2ef;
+  border-bottom: 1px solid var(--line-soft);
   min-width: 0;
 }
 .list-row:last-child {
@@ -878,7 +1042,7 @@ a:focus-visible {
 }
 .list-row-title {
   font-size: var(--text-control);
-  color: #405149;
+  color: var(--ink-label);
   display: flex;
   gap: 9px;
   align-items: center;
@@ -888,7 +1052,7 @@ a:focus-visible {
 }
 .list-row-sub {
   font-size: var(--text-micro);
-  color: #929f97;
+  color: var(--ink-dim);
   margin-top: 5px;
   white-space: nowrap;
   overflow: hidden;
@@ -896,14 +1060,14 @@ a:focus-visible {
 }
 .list-row-meta {
   font-size: var(--text-micro);
-  color: #96a39b;
+  color: var(--ink-dim);
   text-align: right;
   white-space: nowrap;
 }
 .current-badge {
-  color: var(--teal);
+  color: var(--accent-ink);
   font-size: var(--text-micro);
-  background: var(--teal-soft);
+  background: var(--accent-soft);
   padding: 2px 5px;
   border-radius: 3px;
 }
@@ -924,17 +1088,17 @@ a:focus-visible {
   gap: 15px;
   padding: 14px;
   border: 1px solid var(--line);
-  background: #fff;
+  background: var(--surface);
   border-radius: 6px;
   width: 100%;
 }
 .preset-row:hover {
-  border-color: #a3c2b3;
-  background: #f9fcfa;
+  border-color: var(--accent-line);
+  background: var(--surface-hover);
 }
 .preset-row.selected {
-  border-color: var(--teal);
-  background: #f5faf7;
+  border-color: var(--accent);
+  background: var(--surface-active);
 }
 .preset-row .preset-name {
   font-size: var(--text-control);
@@ -943,7 +1107,7 @@ a:focus-visible {
 }
 .preset-row .preset-model {
   font-size: var(--text-small);
-  color: #65756b;
+  color: var(--ink-subtle);
   flex: 1;
 }
 .preset-row .preset-provider {
@@ -965,7 +1129,7 @@ a:focus-visible {
   gap: 16px;
   padding: 13px 28px;
   border-bottom: 1px solid var(--line);
-  background: var(--white);
+  background: var(--surface);
   flex-shrink: 0;
 }
 .tree-panel-copy {
@@ -985,7 +1149,7 @@ a:focus-visible {
   margin: 0 6px;
 }
 .tree-mode-label {
-  color: #5c6a63;
+  color: var(--ink-control);
   font-weight: 600;
 }
 .tree-mode-group {
@@ -994,9 +1158,9 @@ a:focus-visible {
   flex-shrink: 0;
 }
 .tree-mode {
-  border: 1px solid #d6dfda;
-  background: var(--white);
-  color: #56675e;
+  border: 1px solid var(--control-line);
+  background: var(--surface);
+  color: var(--ink-control);
   border-radius: 5px;
   padding: 5px 12px;
   font-size: var(--text-micro);
@@ -1007,13 +1171,13 @@ a:focus-visible {
   background: var(--soft);
 }
 .tree-mode.selected {
-  background: var(--teal);
-  border-color: var(--teal);
-  color: var(--white);
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
 }
 .tree-mode.selected:hover {
-  background: var(--teal-dark);
-  border-color: var(--teal-dark);
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
 }
 .tree-scroll {
   flex: 1 1 auto;
@@ -1041,7 +1205,7 @@ a:focus-visible {
   border-left: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
-  color: #53655a;
+  color: var(--ink-soft);
   font: inherit;
   text-align: left;
   overflow: visible;
@@ -1051,7 +1215,7 @@ a:focus-visible {
   cursor: pointer;
 }
 .tree-row.active {
-  background: #f1f7f3;
+  background: var(--surface-active);
 }
 .tree-row.clickable:hover {
   background: var(--soft);
@@ -1061,7 +1225,7 @@ a:focus-visible {
   content: "";
   width: 5px;
   height: 5px;
-  background: var(--teal);
+  background: var(--accent-ink);
   border-radius: 50%;
   position: absolute;
   /* 圆点中心固定在文字左界左侧 8px：无缩进时正好在响应区左界与文字左界的中间，
@@ -1071,7 +1235,7 @@ a:focus-visible {
   transform: translate(-50%, -50%);
 }
 .tree-row.disabled {
-  color: #97a29b;
+  color: var(--ink-dim);
   cursor: default;
 }
 .tree-guides {
@@ -1091,7 +1255,7 @@ a:focus-visible {
   position: absolute;
   left: 8px;
   width: 2px;
-  background: #c2cfc7;
+  background: var(--guide);
 }
 .tree-guide.v::before,
 .tree-guide.tee::before {
@@ -1111,7 +1275,7 @@ a:focus-visible {
   right: -2px;
   top: var(--tree-line-y, 50%);
   height: 2px;
-  background: #c2cfc7;
+  background: var(--guide);
 }
 .tree-content {
   flex: 1;
@@ -1131,7 +1295,7 @@ a:focus-visible {
   text-overflow: ellipsis;
 }
 .tree-row.disabled .tree-role {
-  color: #a9b3ac;
+  color: var(--faint);
 }
 .tree-preview {
   flex: 1;
@@ -1145,16 +1309,16 @@ a:focus-visible {
   font-weight: 600;
   display: block;
   margin: 15px 0 7px;
-  color: #586c60;
+  color: var(--ink-control);
 }
 .field-input,
 .field-textarea {
-  border: 1px solid #dce3de;
+  border: 1px solid var(--control-line);
   border-radius: 5px;
   width: 100%;
   padding: 10px;
   font-size: var(--text-control);
-  background: #fff;
+  background: var(--surface);
   color: var(--ink);
 }
 .field-textarea {
@@ -1185,7 +1349,7 @@ a:focus-visible {
   border-top: 1px solid var(--line);
   padding-top: 15px;
   margin-top: 4px;
-  color: var(--teal);
+  color: var(--accent-ink);
   font-size: var(--text-micro);
   letter-spacing: 1px;
 }
@@ -1197,10 +1361,10 @@ a:focus-visible {
   width: min(550px, calc(100vw - 44px));
   max-height: 60vh;
   overflow: auto;
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 9px;
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-lg);
   padding: 25px;
 }
 .query-panel > .icon-button {
@@ -1214,7 +1378,7 @@ a:focus-visible {
   line-height: 1.9;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: #4b5e53;
+  color: var(--ink-label);
   margin: 0;
 }
 .toast-region {
@@ -1229,23 +1393,23 @@ a:focus-visible {
 }
 .toast {
   max-width: 370px;
-  background: #fff;
-  border: 1px solid #dde6df;
-  border-left: 3px solid var(--teal);
+  background: var(--surface);
+  border: 1px solid var(--control-line);
+  border-left: 3px solid var(--accent);
   border-radius: 5px;
-  box-shadow: 0 8px 30px #1c382214;
+  box-shadow: var(--shadow-toast);
   padding: 12px 15px;
   font-size: var(--text-small);
   line-height: 1.6;
   animation: appear 0.2s ease;
-  color: #485d50;
+  color: var(--ink-label);
   overflow-wrap: anywhere;
 }
 .toast.error {
-  border-left-color: var(--red);
+  border-left-color: var(--danger);
 }
 .toast.warning {
-  border-left-color: var(--orange);
+  border-left-color: var(--warn);
 }
 .modal-prompt-input {
   width: 100%;
@@ -1559,6 +1723,22 @@ a:focus-visible {
     gap: 9px;
     padding: 12px 9px;
   }
+}
+/* 主题切换过渡：只在切换瞬间给 <html> 加 .theme-switching，结束后立刻摘掉。
+   常驻的全局 transition 会让 hover / 流式重绘也跟着变慢，所以不那样做。
+   时长与 app.js 里的 THEME_SWITCH_MS 必须一致。 */
+:root.theme-switching,
+:root.theme-switching *,
+:root.theme-switching *::before,
+:root.theme-switching *::after {
+  transition-property: background-color, border-color, color, box-shadow, outline-color, fill, stroke;
+  transition-duration: 350ms;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  transition-delay: 0s;
+}
+/* 开关自己的字形切换不能被上面那条规则吃掉 transform。 */
+:root.theme-switching .theme-toggle .glyph {
+  transition-property: opacity, transform;
 }
 @media (prefers-reduced-motion: reduce) {
   *,

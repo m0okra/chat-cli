@@ -3,8 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <title>ChatCLI · 会话工作台</title>
+  <script>
+    // 首帧前定主题：app.js 是 defer，等它执行会白闪一帧。
+    // 优先级：?theme 调试参数 > 本地记忆 > 系统偏好。
+    (function () {
+      var forced = new URLSearchParams(location.search).get('theme');
+      var saved = null;
+      try { saved = localStorage.getItem('chatcli.theme'); } catch (e) { /* 隐私模式下不可用 */ }
+      var theme = forced === 'dark' || forced === 'light' ? forced
+        : saved === 'dark' || saved === 'light' ? saved
+        : (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/app.css">
   <script src="/static/app.js" defer></script>
@@ -27,6 +40,16 @@
         <span id="connection-text">连接中</span>
         <span class="divider"></span>
         <span id="generation-text">就绪</span>
+        <span class="divider"></span>
+        <button class="theme-toggle" id="theme-toggle" type="button" role="switch" aria-checked="false" aria-label="切换到夜间模式" title="切换到夜间模式">
+          <svg class="glyph glyph-sun" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="4.3"/>
+            <path d="M12 2.3v2.3M12 19.4v2.3M2.3 12h2.3M19.4 12h2.3M5.1 5.1l1.7 1.7M18.9 5.1l-1.7 1.7M5.1 18.9l1.7-1.7M18.9 18.9l-1.7-1.7"/>
+          </svg>
+          <svg class="glyph glyph-moon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20.6 14.4A8.8 8.8 0 1 1 9.6 3.4a7 7 0 0 0 11 11Z"/>
+          </svg>
+        </button>
       </div>
     </header>
 
