@@ -69,6 +69,38 @@
     document.title = `${busy ? '● ' : ''}${state ? `ChatCLI · ${state.settings.model}` : 'ChatCLI'}`;
   }
 
+  // ---- 转录区滚动跟随 -----------------------------------------------------
+  // 和 TUI 的 follow 同一个模型：只有用户贴着底部时才跟随新内容，上翻后停止，
+  // 直到自己滚回底部。不能拿“距底多少像素”逐帧猜——流式输出每个 token 都在
+  // 长高，任何宽容阈值都会把用户的一次上滚反复抹平（表现为滚不动）。
+  const TAIL_GAP = 4;
+  let stickToBottom = true;
+  let lastScrollTop = ui.transcript.scrollTop;
+
+  const transcriptGap = () => {
+    const box = ui.transcript;
+    return box.scrollHeight - box.scrollTop - box.clientHeight;
+  };
+  function scrollToTail() {
+    ui.transcript.scrollTop = ui.transcript.scrollHeight;
+    lastScrollTop = ui.transcript.scrollTop;
+  }
+  // 内容增长只改 scrollHeight、不改 scrollTop，所以“scrollTop 变小”可靠地等于
+  // 用户往上滚：滚轮、触控板、拖滚动条、PageUp / Home 全覆盖。
+  // 值没变的事件是我们在改（吸底 / 重绘后恢复位置），不代表用户意图，直接忽略——
+  // 否则重绘时内容变短导致的 scrollTop 钳位会被误当成“回到最底”而重新开启跟随。
+  ui.transcript.addEventListener('scroll', () => {
+    const top = ui.transcript.scrollTop;
+    if (top === lastScrollTop) return;
+    if (top < lastScrollTop - 1) stickToBottom = false;
+    else if (transcriptGap() <= TAIL_GAP) stickToBottom = true;
+    lastScrollTop = top;
+  }, { passive: true });
+  // 输入框长高（多行草稿）会压低转录区：贴底时补一次钉底，否则尾行会被压掉。
+  if (globalThis.ResizeObserver) {
+    new ResizeObserver(() => { if (stickToBottom) scrollToTail(); }).observe(ui.transcript);
+  }
+
   function renderHeader() {
     if (!state) return;
     const { session: s, settings: p } = state;
@@ -145,19 +177,16 @@
     ]);
   }
 
-  function renderTranscript(preserveScroll = false) {
+  function renderTranscript() {
     if (!state) return;
     const old = ui.transcript;
-    const distance = old.scrollHeight - old.scrollTop - old.clientHeight;
-    const wasAtBottom = distance < 90;
     const oldTop = old.scrollTop;
-    const previousCount = Number(old.dataset.count || 0);
     const previousSession = old.dataset.session || '';
     if (previousSession && previousSession !== state.session.id) expandedReasoning.clear();
-    const messageCount = state.session.entries.length;
-    // 初次加载、切换会话、新消息到达时跟随到底部；用户主动上翻时才保留位置。
-    const followBottom = !old.dataset.rendered || previousSession !== state.session.id
-      || wasAtBottom || messageCount !== previousCount || state.generation.active;
+    // 跟随与否完全由 stickToBottom（等价 TUI 的 follow）决定：重绘后恢复用户的位置，
+    // 不拿几何距离重新猜——内容变短时的钳位会让“距底距离”变成 0，一猜就会跳底。
+    // 首次渲染和切会话仍然直接到底部。
+    const followBottom = !old.dataset.rendered || previousSession !== state.session.id || stickToBottom;
     const wrapper = el('div', { class: 'transcript-inner' });
     if (!state.session.entries.length && !state.generation.active) {
       if (ui.welcome) {
@@ -175,14 +204,16 @@
     }
     ui.transcript.replaceChildren(wrapper);
     ui.transcript.dataset.rendered = '1';
-    ui.transcript.dataset.count = String(messageCount);
     ui.transcript.dataset.session = state.session.id;
-    const target = followBottom && !preserveScroll ? ui.transcript.scrollHeight : oldTop;
-    ui.transcript.scrollTop = target;
-    // 字体/折叠思考块可能在下一帧改变高度，再定位一次确保最后一条不被输入框压住。
+    stickToBottom = followBottom;
+    if (followBottom) scrollToTail();
+    else {
+      ui.transcript.scrollTop = oldTop;
+      lastScrollTop = ui.transcript.scrollTop;
+    }
+    // 字体、图片、折叠思考块可能在下一帧改变高度，贴底时再钉一次。
     requestAnimationFrame(() => {
-      ui.transcript.scrollTop = followBottom && !preserveScroll
-        ? ui.transcript.scrollHeight : oldTop;
+      if (stickToBottom) scrollToTail();
     });
     renderLocal();
   }
@@ -367,8 +398,7 @@
         reasoning.querySelector('.reasoning-label').textContent = reasoningLabel(streaming.reasoning);
         reasoning.querySelector('.reasoning-text').textContent = streaming.reasoning;
       }
-      const atBottom = ui.transcript.scrollHeight - ui.transcript.scrollTop - ui.transcript.clientHeight < 130;
-      if (atBottom) ui.transcript.scrollTop = ui.transcript.scrollHeight;
+      if (stickToBottom) scrollToTail();
       updateBusy();
     });
     source.addEventListener('operation_result', event => {
@@ -741,8 +771,12 @@
       resizeInput();
       await action('command', { text });
     } else {
+      // 自己发消息总回到末尾（与常见聊天客户端一致）；被拒时把跟随状态也退回去。
+      const wasFollowing = stickToBottom;
+      stickToBottom = true;
       const result = await action('send', { text });
       if (result) { ui.input.value = ''; resizeInput(); }
+      else stickToBottom = wasFollowing;
     }
     ui.input.focus();
   }
