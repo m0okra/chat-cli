@@ -19,6 +19,8 @@
   const pendingActions = new Map();
   let streaming = null, streamedEntry = null, modalKind = null, editing = null;
   let treeMode = 'switch';
+  // 展开过的思考块按消息 id 记住：重绘（新消息到达、其它标签页改动）后不把用户正在读的内容收回去。
+  const expandedReasoning = new Set();
   let suggestions = [], suggestionIndex = 0, suggestionValue = '';
   const COMPOSER_HINT = 'Enter 发送 · Shift + Enter 换行';
   const SUGGEST_HINT = '↑↓ 选择 · Tab 补全';
@@ -84,6 +86,33 @@
     updateBusy();
   }
 
+  // 思考块自己实现折叠：<details> 的原生展开无法过渡，而且展开后只有 summary 一行是响应区。
+  const reasoningLabel = text => `· 思考过程 ${text.length} 字`;
+
+  function reasoningNode(text, key, expanded) {
+    const root = el('div', { class: 'reasoning', dataset: { expanded: String(expanded) } });
+    const head = el('button', {
+      class: 'reasoning-head', type: 'button', 'aria-expanded': String(expanded),
+      'aria-controls': key ? `reasoning-${key}` : null,
+    }, [el('span', { class: 'reasoning-label', text: reasoningLabel(text) })]);
+    const body = el('div', { class: 'reasoning-body', id: key ? `reasoning-${key}` : null }, [
+      el('div', {}, [el('div', { class: 'reasoning-text', text })]),
+    ]);
+    root.append(el('span', { class: 'reasoning-rule', 'aria-hidden': 'true' }), head, body);
+    root.addEventListener('click', event => {
+      // 整块都是响应区；正在拖选文字或双击选词时不切换，避免误收起。
+      if (event.detail > 1) return;
+      if (String(globalThis.getSelection?.()?.toString() || '').trim()) return;
+      const next = root.dataset.expanded !== 'true';
+      root.dataset.expanded = String(next);
+      head.setAttribute('aria-expanded', String(next));
+      if (!key) return;
+      if (next) expandedReasoning.add(key);
+      else expandedReasoning.delete(key);
+    });
+    return root;
+  }
+
   function messageNode(message, isStreaming = false) {
     const role = message.role || 'assistant';
     const main = el('div', { class: 'message-main' });
@@ -94,10 +123,8 @@
     main.append(label);
     const reasoning = isStreaming ? state.generation.reasoning : message.reasoning;
     if (reasoning && state.settings.show_reasoning) {
-      main.append(el('details', { class: 'reasoning', open: isStreaming ? '' : null }, [
-        el('summary', { text: `思考过程 · ${reasoning.length} 字` }),
-        el('div', { class: 'reasoning-text', text: reasoning }),
-      ]));
+      const reasoningKey = message.id ? String(message.id) : '';
+      main.append(reasoningNode(reasoning, reasoningKey, isStreaming || expandedReasoning.has(reasoningKey)));
     }
     const content = isStreaming ? state.generation.content : message.content;
     main.append(el('div', {
@@ -126,6 +153,7 @@
     const oldTop = old.scrollTop;
     const previousCount = Number(old.dataset.count || 0);
     const previousSession = old.dataset.session || '';
+    if (previousSession && previousSession !== state.session.id) expandedReasoning.clear();
     const messageCount = state.session.entries.length;
     // 初次加载、切换会话、新消息到达时跟随到底部；用户主动上翻时才保留位置。
     const followBottom = !old.dataset.rendered || previousSession !== state.session.id
@@ -332,11 +360,11 @@
       if (!node) { renderTranscript(); return; }
       const content = node.querySelector('.message-content');
       content.textContent = streaming.content || (streaming.reasoning ? '' : '等待回复…');
-      let reasoning = node.querySelector('.reasoning');
+      const reasoning = node.querySelector('.reasoning');
       if (streaming.reasoning && state.settings.show_reasoning) {
         if (!reasoning) { renderTranscript(); return; }
-        reasoning.open = true;
-        reasoning.querySelector('summary').textContent = `思考过程 · ${streaming.reasoning.length} 字`;
+        // 只更新内容，不强制展开：用户流式过程中手动收起后不会被下一段增量重新顶开。
+        reasoning.querySelector('.reasoning-label').textContent = reasoningLabel(streaming.reasoning);
         reasoning.querySelector('.reasoning-text').textContent = streaming.reasoning;
       }
       const atBottom = ui.transcript.scrollHeight - ui.transcript.scrollTop - ui.transcript.clientHeight < 130;

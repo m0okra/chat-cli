@@ -501,31 +501,68 @@ a:focus-visible {
 .message-tools button:hover {
   color: var(--teal);
 }
+/* 思考块：竖线是独立的 grid item，标题行 line-height:1 让行盒等于字面框。
+   如果竖线画在 border-left 上（行盒 = 含上下半行距的 1.36em），它必然被字体
+   ascent/descent 不等分出来的空白拉偏，看上去就是文字偏下。 */
 .reasoning {
+  display: grid;
+  grid-template-columns: 2px minmax(0, 1fr);
+  column-gap: 12px;
   margin: 0 0 14px;
-  border-left: 2px solid #e2e9e4;
-  padding: 0 0 0 12px;
-}
-.reasoning summary {
   cursor: pointer;
+}
+.reasoning-rule {
+  /* 行 1 = 标题、行 2 = 正文（折叠时 0）；竖线跳两行，高度由行高决定：
+     折叠时正好是标题行盒，展开时随正文一起变长。*/
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  align-self: stretch;
+  background: #e2e9e4;
+  border-radius: 1px;
+  transition: background-color 0.12s;
+}
+.reasoning:hover .reasoning-rule {
+  background: #cfdad2;
+}
+.reasoning-head {
+  grid-column: 2;
+  position: relative;
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
   font-size: var(--text-micro);
+  line-height: 1;
   color: #8b9990;
-  list-style: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  text-align: left;
+  cursor: pointer;
   user-select: none;
+  transition: color 0.12s;
 }
-.reasoning summary::-webkit-details-marker {
-  display: none;
+/* 折叠态标题行只有 1em 高，靠隐形外扩保证可点区域（不占布局）。 */
+.reasoning-head:after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
 }
-.reasoning summary:before {
-  content: "›";
-  font-size: 1.25em;
-  line-height: 10px;
+.reasoning:hover .reasoning-head {
+  color: var(--teal);
 }
-.reasoning[open] summary:before {
-  content: "⌄";
+/* 展开动画：grid-template-rows 0fr → 1fr，内层 overflow 让轨道能收到 0。 */
+.reasoning-body {
+  grid-column: 2;
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.22s ease;
+}
+.reasoning[data-expanded="true"] .reasoning-body {
+  grid-template-rows: 1fr;
+}
+.reasoning-body > div {
+  overflow: hidden;
 }
 .reasoning-text {
   font-size: var(--text-small);
@@ -534,6 +571,7 @@ a:focus-visible {
   line-height: 1.8;
   margin-top: 9px;
   overflow-wrap: anywhere;
+  user-select: text;
 }
 .interrupted-note {
   font-size: var(--text-micro);
