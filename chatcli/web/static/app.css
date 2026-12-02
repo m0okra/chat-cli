@@ -912,32 +912,129 @@ a:focus-visible {
   font-size: var(--text-micro);
   color: var(--muted);
 }
+/* 会话树浮窗：模式条固定在顶部，节点列表独立滚动 */
+.modal-body.tree-layout {
+  padding: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.tree-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 13px 28px;
+  border-bottom: 1px solid var(--line);
+  background: var(--white);
+  flex-shrink: 0;
+}
+.tree-panel-copy {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: var(--text-micro);
+  line-height: 1.7;
+  color: var(--muted);
+}
+.tree-panel-copy .live-dot {
+  display: inline-block;
+  vertical-align: middle;
+  margin: 0 8px 2px 0;
+}
+.tree-panel-copy .meta-separator {
+  margin: 0 6px;
+}
+.tree-mode-label {
+  color: #5c6a63;
+  font-weight: 600;
+}
+.tree-mode-group {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.tree-mode {
+  border: 1px solid #d6dfda;
+  background: var(--white);
+  color: #56675e;
+  border-radius: 5px;
+  padding: 5px 12px;
+  font-size: var(--text-micro);
+  line-height: 1.4;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.tree-mode:hover {
+  background: var(--soft);
+}
+.tree-mode.selected {
+  background: var(--teal);
+  border-color: var(--teal);
+  color: var(--white);
+}
+.tree-mode.selected:hover {
+  background: var(--teal-dark);
+  border-color: var(--teal-dark);
+}
+.tree-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 28px 20px;
+}
 .tree-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tree-gap);
+  --tree-gap: 4px;
   font-size: var(--text-small);
 }
+/* 整行响应区：无描边、圆角、hover 只换底色，与左侧导航按钮一致。
+   左/右 padding 与分支线位置沿用重新设计前的值。 */
 .tree-row {
   display: flex;
   align-items: stretch;
   gap: 8px;
-  border-left: 1px solid transparent;
   padding: 0 7px;
   position: relative;
-  --tree-pad: 9px;
+  /* 旧版此处就有 1px 透明左边框，保留它才能让分支线坐标完全不变 */
+  border: 0;
+  border-left: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #53655a;
+  font: inherit;
+  text-align: left;
+  overflow: visible;
+  transition: background 0.12s, color 0.12s;
+}
+.tree-row.clickable {
+  cursor: pointer;
 }
 .tree-row.active {
   background: #f1f7f3;
-  border-left-color: var(--teal);
 }
-.tree-row.current:before {
+.tree-row.clickable:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+.tree-row.current .tree-content:before {
   content: "";
   width: 5px;
   height: 5px;
   background: var(--teal);
   border-radius: 50%;
   position: absolute;
-  left: -3px;
+  /* 圆点中心固定在文字左界左侧 8px：无缩进时正好在响应区左界与文字左界的中间，
+     有缩进时随文字同步右移。 */
+  left: -8px;
   top: 50%;
-  transform: translateY(-50%);
+  transform: translate(-50%, -50%);
+}
+.tree-row.disabled {
+  color: #97a29b;
+  cursor: default;
 }
 .tree-guides {
   display: flex;
@@ -960,12 +1057,13 @@ a:focus-visible {
 }
 .tree-guide.v::before,
 .tree-guide.tee::before {
-  top: calc(0px - var(--tree-pad));
+  /* 竖线上沿只到上一张圆角矩形的下沿，不穿入卡片 */
+  top: calc(0px - var(--tree-gap));
   bottom: 0;
 }
 .tree-guide.elbow::before {
-  top: calc(0px - var(--tree-pad));
-  height: calc(var(--tree-line-y, 50%) + var(--tree-pad));
+  top: calc(0px - var(--tree-gap));
+  height: calc(var(--tree-line-y, 50%) + var(--tree-gap));
 }
 .tree-guide.tee::after,
 .tree-guide.elbow::after {
@@ -984,36 +1082,25 @@ a:focus-visible {
   align-items: center;
   gap: 8px;
   padding: 9px 0;
-}
-.tree-text {
-  flex: 1;
-  min-width: 0;
+  position: relative;
 }
 .tree-role {
   font-size: var(--text-micro);
   color: var(--muted);
-  display: inline-block;
-  width: 64px;
-}
-.tree-preview {
-  color: #53655a;
+  flex: 0 0 82px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  display: inline-block;
-  vertical-align: bottom;
-  max-width: calc(100% - 74px);
 }
-.tree-actions {
-  display: flex;
-  gap: 4px;
-  width: 166px;
-  justify-content: flex-end;
+.tree-row.disabled .tree-role {
+  color: #a9b3ac;
 }
-.tree-actions .button {
-  font-size: var(--text-micro);
-  padding: 4px 7px;
+.tree-preview {
+  flex: 1;
+  min-width: 0;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .field-label {
   font-size: var(--text-micro);
@@ -1389,41 +1476,25 @@ a:focus-visible {
   .list-row .button {
     margin-left: auto;
   }
+  .tree-panel-head {
+    flex-wrap: wrap;
+    padding: 12px 20px;
+    gap: 10px;
+  }
+  .tree-panel-copy {
+    flex: 1 1 100%;
+  }
+  .tree-mode-group {
+    margin-left: auto;
+  }
+  .tree-scroll {
+    padding: 10px 20px 16px;
+  }
   .tree-row {
     padding: 0 4px;
-    --tree-pad: 10px;
   }
   .tree-content {
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
     padding: 10px 0;
-  }
-  .tree-text {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 6px;
-    flex: 1;
-    min-width: 0;
-    width: auto;
-  }
-  .tree-role {
-    width: auto;
-    flex: 0 0 auto;
-  }
-  .tree-actions {
-    width: auto;
-    flex: 0 0 auto;
-    padding-left: 0;
-    justify-content: flex-end;
-  }
-  .tree-preview {
-    display: block;
-    flex: 1;
-    min-width: 0;
-    max-width: none;
   }
   .toast-region {
     top: 75px;

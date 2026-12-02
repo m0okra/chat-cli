@@ -18,6 +18,7 @@
   let state = null, source = null, syncing = false, actionPending = false;
   const pendingActions = new Map();
   let streaming = null, streamedEntry = null, modalKind = null, editing = null;
+  let treeMode = 'switch';
   let suggestions = [], suggestionIndex = 0, suggestionValue = '';
   const COMPOSER_HINT = 'Enter 发送 · Shift + Enter 换行';
   const SUGGEST_HINT = '↑↓ 选择 · Tab 补全';
@@ -288,8 +289,8 @@
     else if (data.kind === 'panel') {
       if (data.panel === 'resume') showResume(data.sessions || []);
       else if (data.panel === 'preset') showPresets();
-      else if (data.panel === 'tree') showTree();
-      else if (data.panel === 'edit') showTree(true);
+      else if (data.panel === 'tree') showTree('switch');
+      else if (data.panel === 'edit') showTree('edit');
     } else if (data.kind === 'local_context') {
       await sync();
       if (data.prefill !== undefined) {
@@ -366,6 +367,7 @@
     modalKind = kind;
     ui.modalTitle.textContent = title;
     ui.modalBody.replaceChildren();
+    ui.modalBody.className = 'modal-body';
     ui.modalFooter.replaceChildren();
     ui.modalFooter.classList.add('hidden');
     ui.backdrop.classList.remove('hidden');
@@ -489,47 +491,76 @@
     return cells;
   }
 
-  function showTree(forEdit = false) {
+  const TREE_COPY = {
+    switch: '选择 assistant 或空起点直接切换；选择 user 将预填原文，并在下次发送时从其父节点分叉',
+    edit: '点击可编辑的消息预填原文；提交后创建新分支，原消息与其后代都会保留。',
+  };
+  const TREE_LABEL = { switch: '切换模式', edit: '编辑模式' };
+
+  // 模式决定点击语义：切换模式沿用原按钮规则，编辑模式只接受可编辑消息。
+  function treeAction(node) {
+    if (treeMode === 'edit') return node.editable ? () => beginEdit(node.id) : null;
+    if (node.role === 'root') return () => selectBranch('0');
+    if (node.role === 'user') return () => branchPrefill(node.id);
+    if (node.role === 'error') return null;
+    return () => selectBranch(node.id);
+  }
+
+  function treeActionTitle(node) {
+    if (treeMode === 'edit') return '编辑此消息并创建新分支';
+    if (node.role === 'root') return '切换到此起点';
+    if (node.role === 'user') return '切换到此用户消息的父节点，并预填原文';
+    return '切换到此分支';
+  }
+
+  function showTree(mode = 'switch', focusMode = false) {
     if (!state) return;
-    openModal(forEdit ? '选择要编辑的历史消息' : '会话树', forEdit ? 'edit-picker' : 'tree');
-    ui.modalBody.append(el('p', { class: 'modal-description', text: forEdit ? '提交后会创建新分支，原消息与其后代都会保留。' : '选择 assistant 或空起点直接切换；选择 user 将预填原文，并在下次发送时从其父节点分叉。' }));
+    // 切换模式只重绘同一棵树：记住列表滚动位置，避免跳回顶部。
+    const previous = ui.modalBody.querySelector('.tree-scroll');
+    const scrollTop = previous ? previous.scrollTop : 0;
+    treeMode = mode === 'edit' ? 'edit' : 'switch';
+    openModal('会话树', treeMode === 'edit' ? 'edit-picker' : 'tree');
+    ui.modalBody.classList.add('tree-layout');
+    const modeButton = (value, text) => el('button', {
+      type: 'button', class: `tree-mode${treeMode === value ? ' selected' : ''}`,
+      'aria-pressed': String(treeMode === value), dataset: { mode: value }, text,
+      onclick: () => { if (treeMode !== value) showTree(value, true); },
+    });
+    // 模式条固定，不随节点列表滚动；文案随模式切换。
+    const head = el('div', { class: 'tree-panel-head' }, [
+      el('p', { class: 'tree-panel-copy' }, [
+        el('span', { class: 'live-dot' }),
+        el('span', { class: 'tree-mode-label', text: TREE_LABEL[treeMode] }),
+        el('span', { class: 'meta-separator', text: '/' }),
+        el('span', { class: 'tree-panel-text', text: TREE_COPY[treeMode] }),
+      ]),
+      el('div', { class: 'tree-mode-group' }, [modeButton('switch', '切换'), modeButton('edit', '编辑')]),
+    ]);
     const list = el('div', { class: 'tree-list' });
     for (const frame of layoutTree(state.session.tree)) {
       const node = frame.node;
-      const tools = el('div', { class: 'tree-actions' });
-      if (!forEdit) {
-        if (node.editable) {
-          tools.append(button('编辑', () => beginEdit(node.id), 'button small', {
-            title: '编辑此消息并创建新分支', 'aria-label': '编辑此消息并创建新分支',
-          }));
-        }
-        if (node.role === 'root') {
-          tools.append(button('切换', () => selectBranch('0'), 'button small', { title: '切换到此起点', 'aria-label': '切换到此起点' }));
-        } else if (node.role === 'user') {
-          tools.append(button('切换', () => branchPrefill(node.id), 'button small', { title: '切换到此用户消息的父节点，并预填原文', 'aria-label': '切换到此用户消息的父节点，并预填原文' }));
-        } else if (node.role !== 'error') {
-          tools.append(button('切换', () => selectBranch(node.id), 'button small', { title: '切换到此分支', 'aria-label': '切换到此分支' }));
-        }
-      } else if (node.editable) {
-        tools.append(button('编辑', () => beginEdit(node.id), 'button small', {
-          title: '编辑此消息并创建新分支', 'aria-label': '编辑此消息并创建新分支',
-        }));
-      }
-      const guides = el('div', { class: 'tree-guides' }, treeGuides(frame).map(kind =>
+      const action = treeAction(node);
+      const guides = el('span', { class: 'tree-guides' }, treeGuides(frame).map(kind =>
         el('span', { class: `tree-guide ${kind}` })));
-      const content = el('div', { class: 'tree-content' }, [
-        el('div', { class: 'tree-text' }, [
+      // 整行就是响应区：无描边，所有层级与根行左对齐，缩进只由分支线和内边距体现。
+      list.append(el(action ? 'button' : 'div', {
+        type: action ? 'button' : null,
+        class: `tree-row${action ? ' clickable' : ' disabled'}${node.active ? ' active' : ''}${node.current ? ' current' : ''}`,
+        title: action ? treeActionTitle(node) : null,
+        'aria-disabled': action ? null : 'true',
+        onclick: action,
+        dataset: { nodeId: node.id },
+      }, [
+        guides,
+        el('span', { class: 'tree-content' }, [
           el('span', { class: 'tree-role', text: `#${node.id} ${node.role}` }),
           el('span', { class: 'tree-preview', title: node.content || '', text: short(node.content) }),
         ]),
-        tools,
-      ]);
-      list.append(el('div', {
-        class: `tree-row${node.active ? ' active' : ''}${node.current ? ' current' : ''}`,
-        dataset: { nodeId: node.id },
-      }, [guides, content]));
+      ]));
     }
-    ui.modalBody.append(list);
+    const scroll = el('div', { class: 'tree-scroll' }, [list]);
+    ui.modalBody.append(head, scroll);
+    if (focusMode) head.querySelector(`.tree-mode[data-mode="${treeMode}"]`)?.focus();
     // 行高有奇偶，50% 可能落在半像素上导致线宽不一致；按 2px 线身取整数线位。
     // 在下一帧再校正一次滚动条引起的尺寸变化。
     const alignTreeLines = () => {
@@ -541,8 +572,12 @@
       }
     };
     requestAnimationFrame(() => {
+      scroll.scrollTop = scrollTop;
       alignTreeLines();
-      requestAnimationFrame(alignTreeLines);
+      requestAnimationFrame(() => {
+        scroll.scrollTop = scrollTop;
+        alignTreeLines();
+      });
     });
   }
 
@@ -704,8 +739,8 @@
   $('new-session').onclick = () => action('new');
   $('clone-session').onclick = () => action('clone');
   $('resume-session').onclick = () => showResume();
-  $('show-tree').onclick = () => showTree();
-  $('show-edit').onclick = () => showTree(true);
+  $('show-tree').onclick = () => showTree('switch');
+  $('show-edit').onclick = () => showTree('edit');
   $('show-presets').onclick = () => showPresets();
   $('show-system').onclick = () => showSystem();
   $('show-help').onclick = () => action('command', { text: '/help' });
