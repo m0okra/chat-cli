@@ -83,7 +83,6 @@
 | `--line-soft` | `#eff2ef` | `#212729` | 列表行分隔 |
 | `--control-line` | `#d6dfda` | `#2e3739` | 按钮、输入框、键帽描边 |
 | `--rule` / `--rule-hover` | `#e2e9e4` / `#cfdad2` | `#2b3432` / `#3b4744` | 思考块竖线 |
-| `--guide` | `#c2cfc7` | `#39443f` | 会话树分支线 |
 | `--separator` | `#c0c8c3` | `#46514c` | 元信息里的 `/` |
 | `--switch-track` / `--switch-knob` | `#e0e5e2` / `#fff` | `#2b3332` / `#d6dedb` | 开关 |
 | `--scroll-thumb` / `--scroll-thumb-hover` | `#d3ddd7` / `#b8c9bf` | `#3a4442` / `#4c5855` | 补全浮层滚动条 |
@@ -119,7 +118,7 @@
 | --- | --- | --- | --- |
 | `--accent` | `#26776f` | `#2f8f84` | 发送按钮、品牌块、助手头像、开关开启、选中模式条 |
 | `--accent-strong` | `#185d56` | `#3aa599` | 实心强调的 hover，以及"新建会话"文字 |
-| `--accent-ink` | `#26776f` | `#6bc4b4` | 强调文字、焦点圈、选中指示条 |
+| `--accent-ink` | `#26776f` | `#6bc4b4` | 强调文字、焦点圈、选中指示条、会话树泳道图 |
 | `--accent-soft` | `#e8f2ef` | `#1a2b28` | 强调底色（命令补全选中、主导航项） |
 | `--accent-line` / `--accent-line-strong` | `#a3c2b3` / `#94b8a9` | `#3c5d56` / `#4d8078` | 预设行 hover 描边、输入区聚焦描边 |
 | `--online` / `--glow-online` | `#4d9c7a` / `0 0 0 3px #4d9c7a13` | `#57b58d` / `0 0 0 3px #57b58d1f` | 连接成功状态点及其光晕 |

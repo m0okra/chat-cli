@@ -527,9 +527,36 @@
     ui.modalBody.append(el('p', { class: 'modal-description', text: '预设文件只保存在服务端 presets/ 目录。网页只能切换，不会暴露或编辑密钥。' }), grid, values);
   }
 
-  // 会话树骨架：只有父节点有多个孩子时才缩进；单链保持紧凑（与 TUI 一致）。
-  // 返回的行带 gutters/connector，由 CSS 负责把线画出来。
-  function layoutTree(nodes) {
+  // ---- 会话树泳道图 --------------------------------------------------------
+  //
+  // 列 = 「分叉嵌套深度」，由树**静态**决定，不随渲染流动：
+  //   · 不分叉时孩子沿用父节点那一列，主干在单链上永远是同一条竖线；
+  //   · 分叉时最后一个孩子（id 最新的一条分支）接着主干，其余孩子依次占右边各列；
+  //   · 分支在它的最后一个节点（叶子）上就结束，**不会汇流回主线**——树没有 merge。
+  //
+  // 列号不是算出来的（`父列 + 1 + 序号` 会与祖先的贯穿列撞车），而是**按生命周期分配**：
+  // 一条分支从分叉点到叶子独占一列，分配时取「大于父列且未被占用」的最小空闲列；
+  // 占用集合 = 祖先列 + 还没轮到的兄弟分支的列（即下面每行的 gutters）。分支结束后
+  // 列自动释放，后面的分支可以复用，所以树不会越画越宽。
+  //
+  // 连线画法直接用 vscode Source Control Graph 的实现（`scmHistory.ts` 的
+  // `renderSCMHistoryItemGraph`）：分叉画在**父节点那一行**——从圆心水平到目标车道
+  // 左沿，再用一段半径 = 一列宽的四分之一圆兜下去，然后竖着走到底（代码里的 `-- Draw -\`）；
+  // 分支自己那几行只是接着竖线往下走。
+  // 还有一个 git 图里没有的东西：树按前序渲染，“还没轮到的兄弟分支”的车道必须一直
+  // 吊着（gutters），否则轮到时线会从半空开始。
+  //
+  // 行宽按该行最右的列算，所以文字左界随层级变化（同 vscode：缩进只看这一行占几列）。
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const GRAPH = {
+    width: 13,   // 一列宽；列 c 的中心在 x = width*(c+1)，2px 描边正好落在整像素
+    radius: 5,   // 普通节点 r=radius+1，当前节点外圈 r=radius+3、内圈 r=2 挖空成空心环
+  };
+
+  // 行高只认 CSS 的 --tree-row-h：SVG 高度、圆心 cy、分叉弧全按它算，两处不能各写一份。
+  const treeRowHeight = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--tree-row-h')) || 34;
+
+  function graphRows(nodes) {
     const byId = new Map(nodes.map(node => [node.id, node]));
     const children = new Map();
     const roots = [];
@@ -544,44 +571,107 @@
         children.get(parent).push(node);
       }
     }
-    const multipleRoots = roots.length > 1;
+    // 前序 DFS 必须和后端 _tree() 一致（孩子按 id 升序）；入参就是这个顺序，
+    // 所以 children 里按到达顺序 push，不再排序。
     const rows = [];
     const stack = roots
-      .map((node, index) => ({
-        node, depth: multipleRoots ? 1 : 0, connector: multipleRoots,
-        isLast: index === roots.length - 1, gutters: {},
-      }))
+      .map(node => ({ node, column: 0, gutters: [], extent: 0, root: true }))
       .reverse();
     while (stack.length) {
       const frame = stack.pop();
-      rows.push(frame);
       const kids = children.get(frame.node.id) || [];
-      const branched = kids.length > 1;
-      const childDepth = frame.depth + (branched ? 1 : 0);
-      const childGutters = { ...frame.gutters };
-      if (frame.connector) childGutters[frame.depth - 1] = !frame.isLast;
+      // 自己算有没有孩子，不用后端给的 children 计数：父节点不存在的记录会被
+      // 挂到 "0" 下，两边对不上时下半段线会断掉。
+      frame.continues = kids.length > 0;
+
+      // 给孩子分列：最后一个接着本行的列，其余按顺序取右边最小的空闲列。
+      // used 里的都是“当下被占着”的列：本行的列、祖先留下的贯穿列、
+      // 以及这一批里先分出去的孩子；不这样做就会把新分支画到别人的列上。
+      const used = new Set(frame.gutters);
+      used.add(frame.column);
+      const columns = kids.map((kid, index) => {
+        if (index === kids.length - 1) return frame.column;
+        let column = frame.column + 1;
+        while (used.has(column)) column += 1;
+        used.add(column);
+        return column;
+      });
+      frame.forks = columns.slice(0, kids.length - 1);   // 除最后一个孩子外，每个挂一条分叉
+      for (const column of frame.forks) frame.extent = Math.max(frame.extent, column);
+      frame.extent = Math.max(frame.extent, frame.column);
+      rows.push(frame);
+
       for (let index = kids.length - 1; index >= 0; index -= 1) {
-        stack.push({
-          node: kids[index], depth: childDepth, connector: branched,
-          isLast: index === kids.length - 1, gutters: childGutters,
-        });
+        const gutters = new Set(frame.gutters);
+        if (index < kids.length - 1) {
+          // 主干那一列要穿过这整棵分支，否则最后那个孩子接不上父节点
+          gutters.add(frame.column);
+          // 还没轮到的兄弟分支：它们那几列也得一直吊着
+          for (let later = index + 1; later < kids.length; later += 1) gutters.add(columns[later]);
+        }
+        let extent = columns[index];
+        for (const gutter of gutters) extent = Math.max(extent, gutter);
+        stack.push({ node: kids[index], column: columns[index], gutters: [...gutters], extent });
       }
     }
     return rows;
   }
 
-  function treeGuides(frame) {
-    const cells = [];
-    for (let level = 0; level < frame.depth; level += 1) {
-      if (Object.prototype.hasOwnProperty.call(frame.gutters, level)) {
-        cells.push(frame.gutters[level] ? 'v' : 'blank');
-      } else if (frame.connector && level === frame.depth - 1) {
-        cells.push(frame.isLast ? 'elbow' : 'tee');
-      } else {
-        cells.push('blank');
-      }
+  function graphSvg(row, height) {
+    const { width: lane, radius: R } = GRAPH;
+    const half = height / 2;
+    const at = column => lane * (column + 1);
+    // 右边多留一列：圆点外圈与分叉弧都要向右探出最多 9px
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'tree-graph');
+    svg.setAttribute('width', String(lane * (row.extent + 2)));
+    svg.setAttribute('height', String(height));
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    const path = d => {
+      const node = document.createElementNS(SVG_NS, 'path');
+      node.setAttribute('d', d);
+      svg.append(node);
+    };
+
+    // 1. 祖先列上还在等兄弟的竖线：贯穿整行
+    for (const column of row.gutters) path(`M ${at(column)} 0 V ${height}`);
+
+    // 2. 分叉：每个挂到右边的孩子一条，完全照 vscode 的 `-- Draw -\`：
+    //    从圆心水平到目标车道左沿，四分之一圆（半径 = 一列宽）兜下去，再竖着走到底。
+    for (const column of row.forks) {
+      const target = at(column);
+      path(
+        `M ${target - lane} ${half} ` +
+        `A ${lane} ${lane} 0 0 1 ${target} ${half + lane} ` +
+        `V ${height} ` +
+        `M ${target - lane} ${half} H ${at(row.column)}`
+      );
     }
-    return cells;
+
+    // 3. 上半段：接到上一行（根节点没有上半段）
+    if (!row.root) path(`M ${at(row.column)} 0 V ${half}`);
+
+    // 4. 下半段：有孩子才往下接（叶子就停在圆点上）
+    if (row.continues) path(`M ${at(row.column)} ${half} V ${height}`);
+
+    // 5. 圆点最后画，压住穿过它的线。当前节点 = 外圈实心 + 内圈挖空；内圈的
+    //    颜色与填充由 CSS 按行底色给，hover 时填实成实心大圆点。
+    const circle = (radius, strokeWidth) => {
+      const node = document.createElementNS(SVG_NS, 'circle');
+      node.setAttribute('cx', String(at(row.column)));
+      node.setAttribute('cy', String(half));
+      node.setAttribute('r', String(radius));
+      node.style.strokeWidth = `${strokeWidth}px`;
+      svg.append(node);
+    };
+    if (row.node.current) {
+      circle(R + 3, 2);
+      circle(2, R - 1);
+    } else {
+      circle(R + 1, 2);
+    }
+    return svg;
   }
 
   const TREE_COPY = {
@@ -630,12 +720,11 @@
       el('div', { class: 'tree-mode-group' }, [modeButton('switch', '切换'), modeButton('edit', '编辑')]),
     ]);
     const list = el('div', { class: 'tree-list' });
-    for (const frame of layoutTree(state.session.tree)) {
+    const rowHeight = treeRowHeight();
+    for (const frame of graphRows(state.session.tree)) {
       const node = frame.node;
       const action = treeAction(node);
-      const guides = el('span', { class: 'tree-guides' }, treeGuides(frame).map(kind =>
-        el('span', { class: `tree-guide ${kind}` })));
-      // 整行就是响应区：无描边，所有层级与根行左对齐，缩进只由分支线和内边距体现。
+      // 整行就是响应区：无描边，所有层级与根行左对齐，缩进只由泳道图宽度体现。
       list.append(el(action ? 'button' : 'div', {
         type: action ? 'button' : null,
         class: `tree-row${action ? ' clickable' : ' disabled'}${node.active ? ' active' : ''}${node.current ? ' current' : ''}`,
@@ -644,7 +733,7 @@
         onclick: action,
         dataset: { nodeId: node.id },
       }, [
-        guides,
+        graphSvg(frame, rowHeight),
         el('span', { class: 'tree-content' }, [
           el('span', { class: 'tree-role', text: `#${node.id} ${node.role}` }),
           el('span', { class: 'tree-preview', title: node.content || '', text: short(node.content) }),
@@ -654,24 +743,7 @@
     const scroll = el('div', { class: 'tree-scroll' }, [list]);
     ui.modalBody.append(head, scroll);
     if (focusMode) head.querySelector(`.tree-mode[data-mode="${treeMode}"]`)?.focus();
-    // 行高有奇偶，50% 可能落在半像素上导致线宽不一致；按 2px 线身取整数线位。
-    // 在下一帧再校正一次滚动条引起的尺寸变化。
-    const alignTreeLines = () => {
-      if (!list.isConnected) return;
-      for (const row of list.querySelectorAll('.tree-row')) {
-        const height = row.getBoundingClientRect().height;
-        if (!height) continue;
-        row.style.setProperty('--tree-line-y', `${Math.max(0, Math.floor((height - 2) / 2))}px`);
-      }
-    };
-    requestAnimationFrame(() => {
-      scroll.scrollTop = scrollTop;
-      alignTreeLines();
-      requestAnimationFrame(() => {
-        scroll.scrollTop = scrollTop;
-        alignTreeLines();
-      });
-    });
+    requestAnimationFrame(() => { scroll.scrollTop = scrollTop; });
   }
 
   async function selectBranch(nodeId) {

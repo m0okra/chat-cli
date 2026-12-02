@@ -10,6 +10,8 @@
   --text-title: 20px;
   --text-display-sm: 28px;
   --text-display: 32px;
+  /* 会话树行高：app.js 的泳道图按它算 SVG 高度、圆心与弧半径，两处只认这一个值 */
+  --tree-row-h: 34px;
   /* 配色 token：浅色即默认值，深色只在 [data-theme="dark"] 里整组覆盖。
      组件里禁止再出现颜色字面量，新组件只能引用这里的 token。 */
   --paper: #f8f9fb;              /* 页面底 */
@@ -24,7 +26,6 @@
   --control-line: #d6dfda;       /* 控件描边 */
   --rule: #e2e9e4;               /* 思考块竖线 */
   --rule-hover: #cfdad2;
-  --guide: #c2cfc7;              /* 会话树分支线 */
   --separator: #c0c8c3;
   --switch-track: #e0e5e2;
   --switch-knob: #fff;
@@ -96,7 +97,6 @@
   --control-line: #2e3739;
   --rule: #2b3432;
   --rule-hover: #3b4744;
-  --guide: #39443f;
   --separator: #46514c;
   --switch-track: #2b3332;
   --switch-knob: #d6dedb;
@@ -1188,19 +1188,21 @@ a:focus-visible {
 .tree-list {
   display: flex;
   flex-direction: column;
-  gap: var(--tree-gap);
-  --tree-gap: 4px;
+  /* 行间不留缝：泳道竖线必须跨行连续，行高统一由 --tree-row-h 给 */
+  gap: 0;
   font-size: var(--text-small);
 }
 /* 整行响应区：无描边、圆角、hover 只换底色，与左侧导航按钮一致。
-   左/右 padding 与分支线位置沿用重新设计前的值。 */
+   --row-bg 是这一行的底色，泳道图用它把圆点的 2px 描边"挖"成底色，
+   所以底层状态一变就要同步改它，不能只改 background。 */
 .tree-row {
+  --row-bg: var(--surface);
   display: flex;
   align-items: stretch;
   gap: 8px;
+  height: var(--tree-row-h);
   padding: 0 7px;
   position: relative;
-  /* 旧版此处就有 1px 透明左边框，保留它才能让分支线坐标完全不变 */
   border: 0;
   border-left: 1px solid transparent;
   border-radius: 6px;
@@ -1215,67 +1217,47 @@ a:focus-visible {
   cursor: pointer;
 }
 .tree-row.active {
+  --row-bg: var(--surface-active);
   background: var(--surface-active);
 }
 .tree-row.clickable:hover {
+  --row-bg: var(--soft);
   background: var(--soft);
   color: var(--ink);
-}
-.tree-row.current .tree-content:before {
-  content: "";
-  width: 5px;
-  height: 5px;
-  background: var(--accent-ink);
-  border-radius: 50%;
-  position: absolute;
-  /* 圆点中心固定在文字左界左侧 8px：无缩进时正好在响应区左界与文字左界的中间，
-     有缩进时随文字同步右移。 */
-  left: -8px;
-  top: 50%;
-  transform: translate(-50%, -50%);
 }
 .tree-row.disabled {
   color: var(--ink-dim);
   cursor: default;
 }
-.tree-guides {
-  display: flex;
+/* 泳道图：宽高由 app.js 按车道数与 --tree-row-h 算出，这里只管线条与圆点的颜色。
+   线的颜色跟随 --row-bg（行底色），跟 vscode 用 --vscode-sideBar-background 挖描边同一个思路。 */
+.tree-graph {
   flex: 0 0 auto;
-  align-self: stretch;
+  display: block;
+  overflow: visible;
 }
-.tree-guide {
-  position: relative;
-  flex: 0 0 18px;
-  width: 18px;
+.tree-graph path {
+  fill: none;
+  stroke: var(--accent-ink);
+  stroke-width: 2;
+  stroke-linecap: round;
 }
-.tree-guide.v::before,
-.tree-guide.tee::before,
-.tree-guide.elbow::before {
-  content: "";
-  position: absolute;
-  left: 8px;
-  width: 2px;
-  background: var(--guide);
+.tree-graph circle {
+  fill: var(--accent-ink);
+  stroke: var(--row-bg);
+  transition: fill 0.12s, stroke 0.12s;
 }
-.tree-guide.v::before,
-.tree-guide.tee::before {
-  /* 竖线上沿只到上一张圆角矩形的下沿，不穿入卡片 */
-  top: calc(0px - var(--tree-gap));
-  bottom: 0;
+/* hover：描边让位给底色，圆点视觉半径 +1px（“变大”） */
+.tree-row:hover .tree-graph circle {
+  stroke: transparent;
 }
-.tree-guide.elbow::before {
-  top: calc(0px - var(--tree-gap));
-  height: calc(var(--tree-line-y, 50%) + var(--tree-gap));
+/* 当前节点是空心大圆点：外圈实心 + 内圈填行底色 */
+.tree-row.current .tree-graph circle:last-child {
+  fill: var(--row-bg);
 }
-.tree-guide.tee::after,
-.tree-guide.elbow::after {
-  content: "";
-  position: absolute;
-  left: 8px;
-  right: -2px;
-  top: var(--tree-line-y, 50%);
-  height: 2px;
-  background: var(--guide);
+/* hover 当前节点：内圈也填实 → 实心大圆点 */
+.tree-row.current:hover .tree-graph circle:last-child {
+  fill: var(--accent-ink);
 }
 .tree-content {
   flex: 1;
@@ -1283,7 +1265,7 @@ a:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 0;
+  padding: 0;
   position: relative;
 }
 .tree-role {
@@ -1694,9 +1676,6 @@ a:focus-visible {
   }
   .tree-row {
     padding: 0 4px;
-  }
-  .tree-content {
-    padding: 10px 0;
   }
   .toast-region {
     top: 75px;
