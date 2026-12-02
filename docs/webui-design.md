@@ -13,16 +13,23 @@ python main.py --webui
 
 # 指定端口
 python main.py --webui --webui-port 9000
+
+# 指定监听地址（0.0.0.0 = 所有网卡，局域网可达）
+python main.py --webui --webui-host 0.0.0.0
 ```
 
 约定：
 
 - WebUI 默认关闭，只能通过启动参数开启。
 - 不提供 `/webui`、网页启停按钮或运行时启停 API。
-- `--webui-port` 只能与 `--webui` 一起使用，否则启动报错。
+- `--webui-host` / `--webui-port` 只能与 `--webui` 一起使用，否则启动报错。
 - 默认监听 `127.0.0.1:8765`，端口冲突直接退出，不自动换端口。
+- `--webui-host` 只收主机名或 IP（不带协议与端口）；`0.0.0.0` 绑所有网卡，`::` 绑全部 IPv6。
+  通配地址不能直接填进浏览器，启动提示与侧栏仍显示回环 URL。
+- 绑非回环地址时页面不再是安全上下文：浏览器不给 `crypto.randomUUID` / `navigator.clipboard`，
+  前端已退回 `crypto.getRandomValues` 与隐藏 textarea + `execCommand('copy')`， 发送与复制照常可用。
 - 启动后打印 URL，不自动打开浏览器。
-- 服务仅绑定本机回环地址，不加身份认证。
+- 不加身份认证；默认只绑回环，改绑非回环地址等于把无鉴权控制面板暴露到局域网，只在可信网络使用。
 - Flask 按需导入；普通 CLI 启动不加载 Web 相关依赖。
 - Web 服务启动失败则进程启动失败；运行中异常退出则保留终端会话，不自动重启。
 - 关闭网页不影响进程和生成；终端退出、网页明确执行 `/exit` 时退出整个进程。
@@ -227,13 +234,14 @@ JS 读同一个变量，不另存一份常量。
 python main.py                    # 原 CLI/TUI，不导入 Flask，不监听端口
 python main.py --webui            # TUI + http://127.0.0.1:8765/
 python main.py --webui --webui-port 9000
+python main.py --webui --webui-host 0.0.0.0   # 对局域网开放（无鉴权）
 python main.py --plain --webui    # 行模式 + WebUI
 ```
 
 模块划分：
 
 - `chatcli/control.py`：`SessionController`、动作队列、版本号、操作去重、标签页私有上下文与共享事件日志。HTTP/终端线程只提交动作，所有 `Session`/preset/JSONL 修改都在应用主线程的 `pump()` 中执行。
-- `chatcli/web/server.py`：Flask 静态页、`/api/state`、`/api/actions`、`/api/events`（SSE）与仅绑定回环地址的 WSGI 服务。
+- `chatcli/web/server.py`：Flask 静态页、`/api/state`、`/api/actions`、`/api/events`（SSE）与可配置监听地址的 WSGI 服务（默认只绑回环）。
 - `chatcli/web/static/`：无构建步骤的单页界面；桌面双栏、窄屏全屏弹层。
 - `chatcli/tui/output_guard.py`：TUI 占用备用屏幕期间捕获所有非终端 stdout/stderr（含 Web 服务线程、日志库、未捕获异常），整行转成界面通知；`ProcessTerminal` 的绘制序列原样放行。
 - `main.py`：三种启动形态、端口冲突退出、TUI 内显示 WebUI URL、plain 模式后台读取 stdin。

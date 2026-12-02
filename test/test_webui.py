@@ -368,6 +368,22 @@ class WebUITestBase(unittest.TestCase):
                 entry.parse_args(["--webui", "--webui-port", "0"])
         self.assertEqual(entry.parse_args([]).webui_port, None)
 
+    def test_parse_webui_host_argument(self):
+        self.assertEqual(entry.parse_args(["--webui", "--webui-host", "0.0.0.0"]).webui_host, "0.0.0.0")
+        self.assertEqual(entry.parse_args(["--webui", "--webui-host", " 192.168.1.5 "]).webui_host, "192.168.1.5")
+        self.assertEqual(entry.parse_args(["--webui", "--webui-host", "::1"]).webui_host, "::1")
+        self.assertEqual(entry.parse_args(["--webui", "--webui-host", "lan-host.local"]).webui_host, "lan-host.local")
+        self.assertEqual(entry.parse_args([]).webui_host, None)
+        for argv in (
+            ["--webui-host", "0.0.0.0"],                    # 没开 --webui
+            ["--webui", "--webui-host", ""],                # 空
+            ["--webui", "--webui-host", "0.0.0.0:9000"],    # 端口写进 host
+            ["--webui", "--webui-host", "http://0.0.0.0"],  # 带协议
+            ["--webui", "--webui-host", "bad host"],        # 空格
+        ):
+            with self.subTest(argv=argv), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                entry.parse_args(argv)
+
 
 class FlaskAPITests(WebUITestBase):
     def setUp(self):
@@ -386,6 +402,23 @@ class FlaskAPITests(WebUITestBase):
         self.assertNotIn("secret-key", response.get_data(as_text=True))
         self.assertNotIn('"system_prompt":', response.get_data(as_text=True))
         self.assertIn("no-store", response.headers["Cache-Control"])
+
+    def test_state_reports_listen_scope(self):
+        from types import SimpleNamespace
+
+        from chatcli.web.server import create_app
+
+        # 直接 create_app（测试里没有 WebServer）时不能凭空造出监听信息。
+        self.assertNotIn("web", self.http.get("/api/state?new_client=1").get_json())
+        app = create_app(self.controller, web_server=SimpleNamespace(
+            host="0.0.0.0", url="http://127.0.0.1:8765/", loopback=False, wildcard=True,
+        ))
+        with app.test_client() as client:
+            data = client.get("/api/state?new_client=1").get_json()
+        self.assertEqual(data["web"], {
+            "host": "0.0.0.0", "url": "http://127.0.0.1:8765/",
+            "loopback": False, "wildcard": True,
+        })
 
     def test_post_action_and_validation(self):
         response = self.http.post("/api/actions", json={
@@ -429,6 +462,27 @@ class FlaskAPITests(WebUITestBase):
         self.http.post("/api/actions", json={"client_id": self.client, "action": "command", "payload": {"text": "/exit"}})
         self.pump()
         self.assertFalse(self.controller.state.running)
+
+
+class WebListenAddressTests(unittest.TestCase):
+    """--webui-host 的地址投影：绑定地址与“能贴进浏览器的 URL”是两回事。"""
+
+    def test_public_url_never_returns_a_wildcard(self):
+        from chatcli.web.server import public_url
+
+        self.assertEqual(public_url("127.0.0.1", 8765), "http://127.0.0.1:8765/")
+        self.assertEqual(public_url("0.0.0.0", 9000), "http://127.0.0.1:9000/")
+        self.assertEqual(public_url("::", 8765), "http://[::1]:8765/")
+        self.assertEqual(public_url("::1", 8765), "http://[::1]:8765/")
+        self.assertEqual(public_url("lan.local", 8765), "http://lan.local:8765/")
+
+    def test_loopback_detection(self):
+        from chatcli.web.server import is_loopback_host
+
+        for host in ("127.0.0.1", "127.0.0.5", "::1", "localhost"):
+            self.assertTrue(is_loopback_host(host), host)
+        for host in ("0.0.0.0", "::", "192.168.1.5", "lan.local"):
+            self.assertFalse(is_loopback_host(host), host)
 
 
 class WebServerLoggingTests(WebUITestBase):

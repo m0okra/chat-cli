@@ -11,6 +11,7 @@
     input: $('message-input'), send: $('send-button'), interrupt: $('interrupt-button'), version: $('version-label'),
     local: $('local-context'), suggestions: $('command-suggestions'), composerHint: $('composer-hint'),
     thinking: $('thinking-toggle'), reasoning: $('reasoning-toggle'), backdrop: $('modal-backdrop'),
+    listenNote: $('listen-note'),
     theme: $('theme-toggle'),
     modalTitle: $('modal-title'), modalBody: $('modal-body'), modalFooter: $('modal-footer'),
     query: $('query-panel'), queryContent: $('query-content'), toasts: $('toast-region'),
@@ -25,7 +26,18 @@
   let suggestions = [], suggestionIndex = 0, suggestionValue = '';
   const COMPOSER_HINT = 'Enter 发送 · Shift + Enter 换行';
   const SUGGEST_HINT = '↑↓ 选择 · Tab 补全';
-  const operationId = () => globalThis.crypto.randomUUID();
+  // http://<局域网 IP> 不是安全上下文：crypto.randomUUID 与 navigator.clipboard 都不存在，
+  // 只有 crypto.getRandomValues 还能用。操作 id 仅用于服务端去重，随机性够即可。
+  function uuidFallback() {
+    const bytes = new Uint8Array(16);
+    if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+    else for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40; // version 4
+    bytes[8] = (bytes[8] & 0x3f) | 0x80; // variant 10xx
+    const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  }
+  const operationId = () => globalThis.crypto?.randomUUID?.() || uuidFallback();
 
   function el(tag, options = {}, children = []) {
     const node = document.createElement(tag);
@@ -150,6 +162,13 @@
     ui.version.textContent = `v${state.version}`;
     ui.thinking.setAttribute('aria-checked', String(p.thinking));
     ui.reasoning.setAttribute('aria-checked', String(p.show_reasoning));
+    if (ui.listenNote && state.web) {
+      // 侧栏说明服务实际暴露范围：绑到 0.0.0.0 时不能再写“仅监听本机”。
+      const { host, loopback, wildcard } = state.web;
+      if (wildcard) ui.listenNote.textContent = '监听所有网卡';
+      else if (loopback) ui.listenNote.textContent = '仅监听本机';
+      else ui.listenNote.textContent = `监听 ${host}`;
+    }
     updateBusy();
   }
 
@@ -476,7 +495,21 @@
     ui.query.classList.remove('hidden');
   }
   function copyText(text) {
-    navigator.clipboard.writeText(text || '').then(() => toast('已复制消息正文')).catch(() => toast('浏览器未允许写入剪贴板', 'warning'));
+    const value = text || '';
+    // 非安全上下文没有 navigator.clipboard，退回隐藏 textarea + execCommand。
+    const legacyCopy = () => {
+      const area = el('textarea', { class: 'clipboard-shim', readonly: '', 'aria-hidden': 'true' });
+      area.value = value;
+      document.body.append(area);
+      area.select();
+      const copied = document.execCommand?.('copy');
+      area.remove();
+      return copied;
+    };
+    const write = navigator.clipboard?.writeText
+      ? navigator.clipboard.writeText(value)
+      : Promise.resolve(legacyCopy()).then(copied => { if (!copied) throw new Error('clipboard unavailable'); });
+    write.then(() => toast('已复制消息正文')).catch(() => toast('浏览器未允许写入剪贴板', 'warning'));
   }
 
   async function showResume(items = null) {

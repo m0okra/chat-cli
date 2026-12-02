@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import queue
@@ -21,6 +22,32 @@ from ..control import Action, SessionController
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+# 绑定这些地址时服务对全网卡可达，但浏览器点不开通配地址本身。
+WILDCARD_HOSTS = frozenset({"", "0.0.0.0", "::"})
+
+
+def is_loopback_host(host: str) -> bool:
+    """`localhost` 与 127.0.0.0/8、`::1` 都算只在本机可达。"""
+    if host.strip().lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def public_url(host: str, port: int) -> str:
+    """给浏览器用的地址：通配地址换成回环，IPv6 字面量补方括号。"""
+    if host in {"", "0.0.0.0"}:
+        display = "127.0.0.1"
+    elif host == "::":
+        display = "::1"
+    else:
+        display = host
+    if ":" in display:
+        display = f"[{display}]"
+    return f"http://{display}:{port}/"
 
 
 class _QuietRequestHandler(WSGIRequestHandler):
@@ -97,6 +124,13 @@ def create_app(controller: SessionController, web_server=None) -> Flask:
         snapshot = controller.snapshot(client_id)
         if request.args.get("include_sessions") == "1":
             snapshot["saved_sessions"] = controller.sessions()
+        server = app.config["web_server"]
+        if server is not None:
+            # 侧栏按实际绑定地址交代暴露范围；create_app 单独调用时（测试）没有这一项。
+            snapshot["web"] = {
+                "host": server.host, "url": server.url,
+                "loopback": server.loopback, "wildcard": server.wildcard,
+            }
         return jsonify(snapshot)
 
     @app.get("/api/sessions")
@@ -164,13 +198,15 @@ def create_app(controller: SessionController, web_server=None) -> Flask:
 
 
 class WebServer:
-    """仅绑定回环地址的 WSGI 服务。端口占用时构造直接失败。"""
+    """WSGI 服务；默认只绑定回环地址，host/port 可覆盖。端口占用时构造直接失败。"""
 
     def __init__(self, controller: SessionController, port: int = 8765, host: str = "127.0.0.1") -> None:
         self.controller = controller
         self.host = host
         self.port = port
-        self.url = f"http://{host}:{port}/"
+        self.wildcard = host in WILDCARD_HOSTS
+        self.loopback = is_loopback_host(host)
+        self.url = public_url(host, port)
         self.stopped = threading.Event()
         self.error: BaseException | None = None
         self.app = create_app(controller, web_server=self)

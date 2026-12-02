@@ -472,6 +472,14 @@ a:focus-visible {
   border-top: 1px solid var(--line);
   margin-bottom: 8px;
 }
+/* 非安全上下文（http://<局域网 IP>）的 execCommand 复制载体，必须真的渲染出来才能选中。 */
+.clipboard-shim {
+  position: fixed;
+  top: -1000px;
+  left: -1000px;
+  opacity: 0;
+  pointer-events: none;
+}
 .conversation {
   display: flex;
   flex-direction: column;

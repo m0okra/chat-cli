@@ -20,7 +20,8 @@
   放进输入区，**发送时**才从它的父节点分叉；/edit 在 TUI 里直接编辑历史消息并复制新分支
 - 界面：终端是 TTY 时进全屏（自持视口、滚动条、鼠标选区、右键粘贴）；非 TTY 或 --plain
   自动降级为逐行打印的行模式（也是全部单元测试走的路）
-- WebUI：仅 --webui 开启，默认 127.0.0.1:8765；TUI 与网页共用 SessionController，
+- WebUI：仅 --webui 开启，默认监听 127.0.0.1:8765（--webui-host/--webui-port 可改）；
+  TUI 与网页共用 SessionController，
   网页动作排入主线程队列，流式增量经 SSE 广播；--plain 时 stdin 由后台线程读取，
   stdin EOF 不会结束进程。Web 服务日志不会直接写终端，而是变成 TUI 通知。
 - /export 把当前分支的对话（正文，不含思考）导出成 exports/<会话文件主干>.md
@@ -32,6 +33,8 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
+import re
 import sys
 
 from chatcli import api, config, console, presets, ui
@@ -48,6 +51,28 @@ from chatcli.sessions import (
 from chatcli.transcript import announce_resumed, print_resume_hint, print_session_brief
 from chatcli.turn import do_turn
 from chatcli.tui.adapter import stdin_is_tty
+
+
+_HOSTNAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,251}[A-Za-z0-9])?")
+
+
+def _webui_host(parser: argparse.ArgumentParser, raw: str) -> str:
+    """校验 --webui-host：只收主机名或 IP，端口走 --webui-port。"""
+    value = raw.strip()
+    if not value:
+        parser.error("--webui-host 不能为空")
+    if "://" in value or "/" in value:
+        parser.error("--webui-host 只接受主机名或 IP，不要带协议或路径")
+    try:
+        ipaddress.ip_address(value)
+        return value
+    except ValueError:
+        pass
+    if ":" in value:
+        parser.error("--webui-host 不接受端口；端口请用 --webui-port")
+    if not _HOSTNAME.fullmatch(value):
+        parser.error("--webui-host 不是合法的主机名或 IP")
+    return value
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -81,13 +106,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--webui", action="store_true",
-        help="同时启动本机 WebUI（默认 http://127.0.0.1:8765）",
+        help="同时启动 WebUI 网页（默认 http://127.0.0.1:8765）",
+    )
+    parser.add_argument(
+        "--webui-host", metavar="HOST",
+        help="WebUI 监听地址（默认 127.0.0.1；0.0.0.0 监听所有网卡；只能与 --webui 同用）",
     )
     parser.add_argument(
         "--webui-port", type=int, metavar="PORT",
         help="WebUI 监听端口（1-65535，只能与 --webui 同用）",
     )
     args = parser.parse_args(argv)
+    if args.webui_host is not None:
+        if not args.webui:
+            parser.error("--webui-host 只能与 --webui 一起使用")
+        args.webui_host = _webui_host(parser, args.webui_host)
     if args.webui_port is not None and not args.webui:
         parser.error("--webui-port 只能与 --webui 一起使用")
     if args.webui_port is not None and not 1 <= args.webui_port <= 65535:
@@ -492,11 +525,18 @@ def main(argv: list[str] | None = None) -> int:
             from chatcli.control import SessionController
             from chatcli.web.server import WebServer
             controller = SessionController(state)
-            web_server = WebServer(controller, port=args.webui_port or 8765)
+            web_server = WebServer(
+                controller, port=args.webui_port or 8765, host=args.webui_host or "127.0.0.1"
+            )
             web_server.start()
         except Exception as exc:
             return _fail(f"WebUI 启动失败：{exc}")
         print(console.colorize(f"[WebUI] {web_server.url}", console.CYAN), flush=True)
+        if not web_server.loopback:
+            print(console.colorize(
+                f"[WebUI] 已绑定 {web_server.host}（非回环，局域网可达）；无身份认证，只在可信网络使用",
+                console.YELLOW,
+            ), flush=True)
 
     try:
         if use_tui:
