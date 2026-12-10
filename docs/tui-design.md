@@ -344,7 +344,7 @@ Ctrl+D 不退出程序；`/` 命令 Tab 补全在编辑模式下关闭，其余�
 - 正文为空的 assistant（重放里的占位文案 `（空，未进入上下文）`）不写剪贴板，flash `该消息没有正文`。
 - 不做高亮：拖选的“看得见选了什么”由选区承担，双击的语义本身自解释。
 
-双击能生效的前提是那一行属于 `MessageEntry`。所以重放必须条目化：`/resume`、启动时 `-c/-r/-s` 恢复、
+双击能生效的前提是那一行属于 `MessageEntry`。所以重放必须条目化：`/resume`、`/clone`、启动时 `-c/-r/-s` 恢复、
 `/tree` 切分支、`/edit` 提交后的历史不再是**一个** `BlockEntry`，而是 `branch_items()` +
 `replay_entries()` 造出来的 user/assistant 消息条目（统计行、`[已中断]` 变 `NoticeEntry`，
 `[错误]` 变带尾随空行的彩色块）。UI 层因此有两个入口：`show_branch()`（先清空，`/edit` 用）

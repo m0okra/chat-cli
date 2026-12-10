@@ -277,7 +277,13 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
         state.branch_pending = False
         state.edit_target = None
         presets.mark_clean()
-        ui.current().clear_transcript()
+        # 先清空（TUI）再决定要不要重放：plain 下 clear_transcript() 返回 False，
+        # 历史本来就在屏幕上，只需补一行摘要。
+        if ui.current().clear_transcript():
+            # 清空后如果不重放，屏幕上就只剩摘要——克隆出的是**已有完整分支**的会话，
+            # 而不是空会话，整条主线必须像 /resume 一样重建出来。
+            # 摘要放在重放**之后**：重放会把视口滚到底，先打的那一行会被长分支顶出屏幕。
+            ui.current().replay_branch(cloned)
         name = cloned.path.name if cloned.path else "未保存"
         ui.current().notice(
             f"[已克隆] {cloned.id} ← {source_id} · {len(cloned.entries)} 条 · {name}", console.CYAN

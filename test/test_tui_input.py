@@ -1498,6 +1498,55 @@ class ScrollAndDockTests(unittest.TestCase):
         tui.app.render_frame()
         self.assertNotIn("旧会话的内容", "\n".join(term.screen_lines()))
 
+    def test_clone_command_replays_the_cloned_branch(self) -> None:
+        """回归：/clone 清空转录区后要把克隆出的整条分支重放回来，且摘要不能落在视口外。"""
+        from unittest import mock
+
+        from chatcli import ui as ui_module
+        from chatcli.commands import ChatState, dispatch
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        saved_dir = config.SESSIONS_DIR
+        config.SESSIONS_DIR = Path(tmp.name)
+        self.addCleanup(setattr, config, "SESSIONS_DIR", saved_dir)
+
+        # 12 轮对话远超一屏：先打摘要再重放的话，那一行会被重放顶出屏幕
+        entries: list[dict] = []
+        parent = None
+        for index in range(1, 13):
+            user_id = str(len(entries) + 1)
+            entries.append({
+                "type": "message", "id": user_id, "parentId": parent,
+                "message": {"role": "user", "content": f"第{index}句"},
+            })
+            answer_id = str(len(entries) + 1)
+            entries.append({
+                "type": "message", "id": answer_id, "parentId": user_id,
+                "message": {"role": "assistant", "content": f"回答{index}"},
+            })
+            parent = answer_id
+
+        tui, term = self.make(width=60, height=12)
+        tui.block("旧会话的内容")
+        tui.app.render_frame()
+        state = ChatState(unsaved_session(entries))
+        previous = ui_module.current()
+        ui_module.set_current(tui)
+        try:
+            with mock.patch.object(ui_module, "_current", tui):
+                dispatch(state, "/clone", "")
+        finally:
+            ui_module.set_current(previous)
+        tui.app.render_frame()
+        screen = "\n".join(term.screen_lines())
+        self.assertNotIn("旧会话的内容", screen)
+        # 历史正文必须重放：长分支滚到底，末尾那条在视口里
+        self.assertIn("回答12", screen)
+        self.assertNotIn("第1句", screen)
+        # 摘要必须留在视口内（所以它要接在重放后面，而不是先打再被顶出去）
+        self.assertIn("[已克隆]", screen)
+
     def test_set_prompt_keeps_transcript(self) -> None:
         """`/set-prompt` 只追加 notice：整棵会话被复制，屏幕上的历史仍然有效。"""
         from unittest import mock
