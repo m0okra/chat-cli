@@ -21,6 +21,7 @@ HELP_TEXT = """\
 /exit            退出
 /tree [u]        会话树：↑↓ 选择、Enter 确认、u 只看 user、Esc 关闭（也可 /tree <编号> 直接跳）
 /edit [编号]     编辑历史消息（仅全屏 TUI）：选中后改完 Enter 提交，Esc 取消
+/edit-prompt     编辑本会话存档的系统提示词（仅全屏 TUI）：Enter 提交，Esc 取消
 /export          把当前分支的对话导出成 md（正文，不含思考）
 /new             新开一个会话（当前会话保留，可 /resume 找回）
 /clone           把当前分支复制成新会话（原会话保留）
@@ -40,6 +41,7 @@ COMMAND_HINTS: list[tuple[str, str]] = [
     ("/exit", "退出"),
     ("/tree", "会话树：上下选择、u 只看 user、Esc 关闭"),
     ("/edit", "编辑历史消息（仅 TUI）"),
+    ("/edit-prompt", "编辑本会话存档的系统提示词（仅 TUI）"),
     ("/export", "导出当前分支为 md"),
     ("/new", "新开会话"),
     ("/clone", "复制当前分支为新会话"),
@@ -391,6 +393,23 @@ def dispatch(state: ChatState, cmd: str, arg: str) -> ChatState:
             state.edit_target = target
             state.pending_parent = None
             state.branch_pending = False
+        return state
+
+    if cmd == "/edit-prompt":
+        if arg:
+            ui.current().notice(
+                f"[用法] /edit-prompt 不接受参数：改的是本会话存档的提示词　收到 {arg!r}",
+                console.CYAN,
+            )
+            return state
+        if not ui.current().supports_edit():
+            ui.current().notice(
+                "[提示] /edit-prompt 仅在全屏 TUI 下可用（--plain 或非 TTY 时不可用）",
+                console.YELLOW,
+            )
+            return state
+        # 只进编辑模式：不写盘、不动 leaf/pending，提交时再与当前存档比较。
+        ui.current().begin_edit(state.session.system_prompt, kind="prompt")
         return state
 
     if cmd == "/tree":

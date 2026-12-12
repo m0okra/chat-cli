@@ -455,6 +455,15 @@ class TurnRollbackTests(ChatTestBase):
         self.assertIn("/edit 仅在全屏 TUI 下可用", out)
         self.assertEqual(self.objects(), before)
 
+    def test_edit_prompt_is_unavailable_in_plain_mode(self) -> None:
+        """/edit-prompt 同理：行模式只提示，提示词与会话都不动。"""
+        self.run_cli(["问题", "/exit"])
+        before = self.objects()
+        code, out = self.run_cli(["/edit-prompt", "/exit"], argv=["--continue"])
+        self.assertEqual(code, 0)
+        self.assertIn("/edit-prompt 仅在全屏 TUI 下可用", out)
+        self.assertEqual(self.objects(), before)
+
 
 class TreeNavigationTests(ChatTestBase):
     def test_tree_select_assistant_branches_from_it(self) -> None:
@@ -1078,6 +1087,41 @@ class SetPromptCommandTests(ChatTestBase):
             ["第一句", "回答内容", "第二句", "回答内容"],
         )
         self.assertEqual(config.SYSTEM_PROMPT_FILE, new.resolve())
+
+    def test_copy_drops_the_source_prompt_history(self) -> None:
+        """源会话改过提示词（/edit-prompt 留下的 setting）时，副本仍以新提示词为准。"""
+        self.run_cli(["第一句", "/exit"])
+        source = self.only_session()
+        with open(source, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(
+                json.dumps(
+                    {
+                        "type": "setting",
+                        "id": "99",
+                        "timestamp": "2026-01-01T00:00:00Z",
+                        "system_prompt": "EDITED PROMPT",
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+        new = self.prompt()
+
+        self.run_cli([f"/set-prompt {new.name}", "第二句", "/exit"], argv=["--continue"])
+        forked = self.forked(source)
+
+        self.assertEqual(sessions.load_session(forked).system_prompt, "NEW PROMPT")
+        self.assertEqual(
+            self.requests[-1][0], {"role": "system", "content": "NEW PROMPT"}
+        )
+        self.assertFalse(
+            [
+                obj
+                for obj in self.objects(forked)
+                if obj.get("type") == "setting" and "system_prompt" in obj
+            ]
+        )
+        self.assertEqual(sessions.load_session(source).system_prompt, "EDITED PROMPT")
 
     def test_unchanged_prompt_creates_nothing_but_points_config_at_the_file(self) -> None:
         self.run_cli(["第一句", "/exit"])
@@ -1816,8 +1860,8 @@ class EntryPointTests(unittest.TestCase):
 
     def test_help_text_lists_every_command(self) -> None:
         for cmd in [
-            "/exit", "/tree", "/edit", "/new", "/clone", "/set-prompt", "/resume",
-            "/session", "/system", "/params", "/preset", "/think", "/export",
+            "/exit", "/tree", "/edit", "/edit-prompt", "/new", "/clone", "/set-prompt",
+            "/resume", "/session", "/system", "/params", "/preset", "/think", "/export",
             "/help", "/show-reasoning",
         ]:
             self.assertIn(cmd, HELP_TEXT)

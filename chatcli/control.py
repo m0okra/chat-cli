@@ -30,9 +30,9 @@ from .tui.activity import ANSWERING, THINKING, WAITING
 BUSY_MUTATIONS = {
     "send", "new", "clone", "resume", "preset", "rotate_preset", "think",
     "show_reasoning", "set_prompt", "branch_select", "branch_prefill",
-    "edit_begin", "edit_commit", "edit_cancel",
+    "edit_begin", "edit_commit", "edit_cancel", "prompt_edit_commit",
 }
-VERSIONED_ACTIONS = {"branch_select", "branch_prefill", "edit_begin", "edit_commit"}
+VERSIONED_ACTIONS = {"branch_select", "branch_prefill", "edit_begin", "edit_commit", "prompt_edit_commit"}
 QUERY_COMMANDS = {"/help", "/params", "/system", "/session", "/preset"}
 
 # WebUI 不应看到 TUI 专属键位/限制（如“仅全屏 TUI”）。
@@ -40,6 +40,7 @@ WEB_COMMAND_HINTS: list[tuple[str, str]] = [
     ("/exit", "退出整个进程"),
     ("/tree", "打开会话树，或 /tree <编号> 直接切换"),
     ("/edit", "编辑历史消息并创建新分支"),
+    ("/edit-prompt", "编辑本会话存档的系统提示词（不写回提示词文件）"),
     ("/export", "导出当前分支为 Markdown"),
     ("/new", "新开会话"),
     ("/clone", "复制当前分支为新会话"),
@@ -58,6 +59,7 @@ WEB_HELP_TEXT = """\
 /exit            退出整个进程
 /tree [编号]     打开会话树；给编号直接切换，选 user 则预填原文并等待发送分叉
 /edit [编号]     编辑历史消息并创建新分支；不给编号打开选择器
+/edit-prompt     编辑本会话存档的系统提示词（只改本会话，不写回提示词文件）
 /export          把当前分支导出为 Markdown（正文，不含思考）
 /new             新开一个会话（当前会话保留，可 /resume 找回）
 /clone           把当前分支复制成新会话
@@ -643,6 +645,8 @@ class SessionController:
                 return self._result(action, ActionResult(True, 200, "已切换思考显示", "settings_changed"), shared=True)
             if name == "edit_commit":
                 return self._terminal_edit_commit(action)
+            if name == "prompt_edit_commit":
+                return self._terminal_prompt_edit_commit(action)
             if name == "edit_cancel":
                 target = self.state.edit_target
                 self.state.edit_target = None
@@ -693,6 +697,8 @@ class SessionController:
             self._edit_cancel(action)
         elif name == "edit_commit":
             self._edit_commit(action)
+        elif name == "prompt_edit_commit":
+            self._prompt_edit_commit(action)
         elif name == "exit":
             self._exit(action)
         else:
@@ -1009,6 +1015,48 @@ class SessionController:
         self._shared_change("branch_replaced", {"leaf": result.new_leaf, "focus_id": result.new_entry_id})
         self._result(action, ActionResult(True, 200, "编辑成功，已创建新分支", "edit_committed", {"entry_id": result.new_entry_id, "leaf": result.new_leaf}), shared=True)
 
+    def _check_prompt_edit(self, raw: object) -> tuple[str, str]:
+        """校验提示词编辑的提交文本，返回 (可提交的文本, 失败原因)。
+
+        失败原因非空表示不通过。空白一律拒绝：会话头要求提示词非空，载入时也会校验。
+        """
+        text = edit.normalize_text(str(raw)).strip()
+        if edit.is_blank(text):
+            return "", "提示词不能为空"
+        if not edit.is_changed(self.state.session.system_prompt, text):
+            return "", "提示词未改变"
+        return text, ""
+
+    def _commit_prompt(self, action: Action, text: str) -> None:
+        self.state.session.append_prompt(text)
+        # 提示词不属转录区：只广播版本变化让各前端重同步，不重画终端历史。
+        self._shared_change("settings_changed", {"system_prompt_chars": len(text)}, redraw=False)
+        self._result(
+            action,
+            ActionResult(True, 200, f"提示词已更新 · {len(text)} 字", "prompt_edit_committed",
+                         {"system_prompt_chars": len(text)}),
+            shared=True,
+        )
+
+    def _prompt_edit_commit(self, action: Action) -> None:
+        text, reason = self._check_prompt_edit(action.payload.get("text", ""))
+        if reason:
+            return self._fail(action, reason, 422)
+        self._commit_prompt(action, text)
+
+    def _terminal_prompt_edit_commit(self, action: Action) -> None:
+        text, reason = self._check_prompt_edit(action.payload.get("text", ""))
+        if reason:
+            # 终端不消费 operation_result 事件，失败原因必须自己 flash；并且**不能**退出
+            # 编辑模式（不调 end_edit），用户要能接着改。
+            if self._terminal_tui is not None:
+                self._terminal_tui.flash(reason)
+            return self._fail(action, reason, 422)
+        self._commit_prompt(action, text)
+        if self._terminal_tui is not None:
+            self._terminal_tui.end_edit()
+            self._terminal_tui.flash(f"提示词已更新 · {len(text)} 字")
+
     def _command(self, action: Action, text: str) -> None:
         parts = text.strip().split(maxsplit=1)
         if not parts:
@@ -1052,6 +1100,13 @@ class SessionController:
             if not arg:
                 return self._result(action, ActionResult(True, 200, "选择一条要编辑的历史消息", "panel", {"panel": "edit"}))
             return self._edit_begin_versioned(action, arg)
+        if command == "/edit-prompt":
+            # 提示词正文只走这条私有 operation_result（only_client）：快照与
+            # /api/state 绝不能带上它，否则会把会话提示词泄漏给所有标签页。
+            return self._result(action, ActionResult(
+                True, 200, "编辑本会话存档的系统提示词", "local_context",
+                {"prompt_edit": {"text": self.state.session.system_prompt, "base_version": self.version}},
+            ))
         return self._fail(action, f"未知命令：{command}（/help 查看可用命令）", 404)
 
     def _branch_select_from_command(self, action: Action, node_id: str) -> None:

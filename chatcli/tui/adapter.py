@@ -85,6 +85,18 @@ class CancelEdit:
     """编辑模式里按 Esc：退出模式、清空输入，并恢复进入前的分支/画面。"""
 
 
+@dataclass(frozen=True)
+class PromptEditSubmit:
+    """`/edit-prompt` 编辑模式里按 Enter 提交的提示词全文。"""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class CancelPromptEdit:
+    """`/edit-prompt` 编辑模式里按 Esc：只退出模式（提示词没被预览过，无需恢复画面）。"""
+
+
 HighLevel = (
     Submit
     | Interrupt
@@ -94,6 +106,8 @@ HighLevel = (
     | ToggleReasoning
     | EditSubmit
     | CancelEdit
+    | PromptEditSubmit
+    | CancelPromptEdit
 )
 
 
@@ -160,6 +174,7 @@ class TuiUI:
         self._last_autoscroll = 0.0
         self._last_press: tuple[float, int] | None = None   # (时刻, 转录区绝对行)，双击用
         self.edit_mode = False
+        self.edit_kind = "message"   # message | prompt
         self._saved_view: _ViewSnapshot | None = None
         # 当前帧产生的高层事件；主循环在处理帧内下一项输入前可检查。
         self.pending_events: list = []
@@ -264,16 +279,18 @@ class TuiUI:
 
         name = classify(event.data)
         if self.edit_mode:
+            prompting = self.edit_kind == "prompt"
             if name == "esc":
                 self._leave_edit_mode()
-                handler(CancelEdit())
+                handler(CancelPromptEdit() if prompting else CancelEdit())
                 return
             if name == "ctrl+c":
                 self.editor.clear()
                 self.app.request_render()
                 return
             if name == "enter":
-                handler(EditSubmit(self.editor.submit_text()))
+                text = self.editor.submit_text()
+                handler(PromptEditSubmit(text) if prompting else EditSubmit(text))
                 return
             if name == "ctrl+d" and not self.editor.text:
                 return   # 编辑模式不退出程序；空输入时也不做事
@@ -576,8 +593,9 @@ class TuiUI:
             self.app.scroll_to_line(line or 0)
         self.app.request_render()
 
-    def begin_edit(self, text: str) -> None:
+    def begin_edit(self, text: str, kind: str = "message") -> None:
         self.edit_mode = True
+        self.edit_kind = kind
         self.editor.set_text(text)
         self.editor.set_editing(True)
         self.editor.set_completion_enabled(False)
@@ -585,6 +603,7 @@ class TuiUI:
 
     def _leave_edit_mode(self) -> None:
         self.edit_mode = False
+        self.edit_kind = "message"
         self.editor.set_editing(False)
         self.editor.set_completion_enabled(True)
         self.editor.clear()
@@ -597,7 +616,8 @@ class TuiUI:
         status = self.status_provider()
         if self.edit_mode:
             # 不能原地改 status_provider 返回的对象：测试里它可能被复用
-            status = StatusInfo(left=status.left, middle=status.middle, right="编辑模式")
+            label = "编辑提示词" if self.edit_kind == "prompt" else "编辑模式"
+            status = StatusInfo(left=status.left, middle=status.middle, right=label)
         return status
 
     def consume_prefill(self) -> str | None:

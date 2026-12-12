@@ -13,6 +13,12 @@
 改动了状态就追加一条 `setting` 记录，header 一个字节都不改——保持只追加的写盘纪律。
 载入时 = header 初值 + 按序叠加 `setting`。
 
+`/edit-prompt` 改系统提示词走同一条路：`append_prompt()` 追加一条**只带
+`system_prompt`** 的 `setting` 记录（不带 preset/thinking，否则会把会话状态打回
+默认值），载入时叠加到**内存 header**（文件不动）。所以克隆出来的副本以它自己的
+header 为准：`clone_with_prompt()` 复制 entries 时会丢掉这些记录，否则源会话最后一次
+编辑的提示词会在副本重载时覆盖掉刚设定的新提示词。
+
 v1 的会话（在每个 assistant 消息里存 sampling/model/provider 快照）不再兼容，
 由 scripts/migrate_sessions_v1_to_v2.py 一次性升级。
 
@@ -200,6 +206,10 @@ class Session:
         状态。空会话尚未落盘时直接改 header 初值，不为一条 setting 提前建文件。
 
         header 的 parent_session 记源会话 id，不记路径（`-s <前缀>` 按 id 找会话）。
+
+        复制 entries 时丢掉源会话的**提示词 setting 记录**（`/edit-prompt` 留下的）：载入时
+        它们会叠加到 header 上，把这里刚设定的新提示词覆盖回源会话最后一次编辑的内容。
+        副本以自己的 header 为准。
         """
         header = copy.deepcopy(source.header)
         header.update(
@@ -214,7 +224,11 @@ class Session:
                 "parent_session": source.id,
             }
         )
-        clone = cls(header, copy.deepcopy(source.entries))
+        entries = [
+            entry for entry in source.entries
+            if not (entry.get("type") == "setting" and "system_prompt" in entry)
+        ]
+        clone = cls(header, copy.deepcopy(entries))
         clone.model_preset = source.model_preset
         clone.thinking = source.thinking
         clone.leaf = _derive_leaf(clone.entries)
@@ -345,6 +359,27 @@ class Session:
         self.model_preset = model_preset
         self.thinking = bool(thinking)
         return entry
+
+    def append_prompt(self, system_prompt: str) -> None:
+        """改本会话存档的系统提示词（`/edit-prompt`）。只追加，不改已落盘的 header。
+
+        未落盘时直接改内存 header（与 `set_header_state()` 同口径：不为一条记录提前
+        建文件）；已落盘则追加一条**只带 system_prompt** 的 setting 记录。记录里不能
+        顺带写 model_preset/thinking——载入时缺字段沿用上一个值，带上反而会把会话
+        状态打回默认值。
+        """
+        text = system_prompt.strip()
+        if not text:
+            raise SessionError("系统提示词不能为空")
+        if self.path is not None:
+            self._write(self._new_entry("setting", system_prompt=text))
+        self._apply_prompt(text)
+
+    def _apply_prompt(self, text: str) -> None:
+        """把提示词写进内存 header。sha/chars 一律重算，不信任记录里的值。"""
+        self.header["system_prompt"] = text
+        self.header["system_prompt_sha256"] = sha256(text)
+        self.header["system_prompt_chars"] = len(text)
 
     def set_leaf(self, target_id: str | None) -> None:
         if target_id is not None and target_id not in self.by_id:
@@ -596,6 +631,10 @@ def load_session(path: Path) -> Session:
         flag = entry.get("thinking")
         if isinstance(flag, bool):
             session.thinking = flag
+        prompt = entry.get("system_prompt")
+        if isinstance(prompt, str) and prompt.strip():
+            # 只改内存 header：文件里的首行一个字节都不动。
+            session._apply_prompt(prompt.strip())
     return session
 
 

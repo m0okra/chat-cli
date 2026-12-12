@@ -137,8 +137,12 @@ class UI(Protocol):
         同一套重放装配，所以 TUI 里历史消息和刚聊出来的消息一样能选段、能双击复制。
         """
 
-    def begin_edit(self, text: str) -> None:
-        """进入编辑模式：预填文本、亮蓝边框、状态行常驻「编辑模式」。"""
+    def begin_edit(self, text: str, kind: str = "message") -> None:
+        """进入编辑模式：预填文本、亮蓝边框、状态行常驻「编辑模式」。
+
+        `kind` 区分编辑对象：`"message"` 是 `/edit` 的历史消息，`"prompt"` 是
+        `/edit-prompt` 的系统提示词（状态行文案与提交事件都跟着变）。
+        """
 
     def end_edit(self) -> None:
         """退出编辑模式并清空输入框。"""
@@ -320,7 +324,7 @@ class PlainUI:
 
         print_transcript(session)
 
-    def begin_edit(self, text: str) -> None:
+    def begin_edit(self, text: str, kind: str = "message") -> None:
         pass
 
     def end_edit(self) -> None:

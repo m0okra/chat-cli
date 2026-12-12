@@ -25,7 +25,7 @@
   网页动作排入主线程队列，流式增量经 SSE 广播；--plain 时 stdin 由后台线程读取，
   stdin EOF 不会结束进程。Web 服务日志不会直接写终端，而是变成 TUI 通知。
 - /export 把当前分支的对话（正文，不含思考）导出成 exports/<会话文件主干>.md
-- 命令：/exit /tree /edit /export /new /clone /set-prompt /resume /session /system /params
+- 命令：/exit /tree /edit /edit-prompt /export /new /clone /set-prompt /resume /session /system /params
   /preset /think /show-reasoning /help
 - 退出（/exit、Ctrl+C、EOF）时提示 `-s <id>`，方便下次继续本会话（未落盘则不打）
 """
@@ -313,7 +313,7 @@ def run_tui(state: ChatState, is_new: bool = False, controller=None) -> None:
     from chatcli.tui import adapter as tui_adapter
     from chatcli.tui.adapter import (
         CancelEdit, EditSubmit, Exit, Interrupt, RotatePreset, Submit,
-        ToggleReasoning, ToggleTree,
+        ToggleReasoning, ToggleTree, CancelPromptEdit, PromptEditSubmit,
     )
     from chatcli.tui.editor import Completion
     from chatcli.tui.app import StatusInfo
@@ -357,6 +357,12 @@ def run_tui(state: ChatState, is_new: bool = False, controller=None) -> None:
             # 终端编辑在主线程内立即执行；提交带当前版本，供控制器做一次
             # 与 Web 动作相同的陈旧性校验（若队列前面已有 Web 变更会被拒）。
             name, payload = "edit_commit", {"text": event.text, "base_version": controller.version}
+        elif isinstance(event, PromptEditSubmit):
+            name, payload = "prompt_edit_commit", {"text": event.text, "base_version": controller.version}
+        elif isinstance(event, CancelPromptEdit):
+            # 适配层按下 Esc 时已经退出编辑模式并清空输入；没有分支预览要恢复，
+            # 所以这里不需要任何控制层动作。
+            return
         elif isinstance(event, ToggleTree):
             name, payload = "command", {"text": "/tree"}
         elif isinstance(event, Submit):

@@ -113,7 +113,12 @@ class WebUITestBase(unittest.TestCase):
         self.act("send", {"text": "开始"})
         self.pump()
         self.assertTrue(entered.wait(2))
-        for action, payload in [("new", {}), ("preset", {"name": "test.json"}), ("edit_begin", {"node_id": "1", "base_version": self.controller.version})]:
+        for action, payload in [
+            ("new", {}),
+            ("preset", {"name": "test.json"}),
+            ("edit_begin", {"node_id": "1", "base_version": self.controller.version}),
+            ("prompt_edit_commit", {"text": "新提示词", "base_version": self.controller.version}),
+        ]:
             result = self.controller.submit(Action(action, payload, self.client))
             self.assertEqual(result.status, 409)
         self.act("interrupt")
@@ -356,6 +361,78 @@ class WebUITestBase(unittest.TestCase):
             result = self.act("set_prompt", {"name": bad})
             self.assertEqual(result.status, 400)
         self.assertEqual(self.controller.state.session.system_prompt, "测试提示词")
+
+    def test_edit_prompt_is_private_and_commit_persists(self):
+        self.act("send", {"text": "第一问"})
+        self.controller.drain_until_idle()
+        other = self.controller.new_client()
+        bus = self.controller.bus
+        token_a, out_a, _ = bus.subscribe(bus.sequence, client_id=self.client)
+        token_b, out_b, _ = bus.subscribe(bus.sequence, client_id=other)
+        try:
+            # 首次订阅（序号为 0）会先要求快照；清掉这条基础设施事件再断言私有结果。
+            while not out_a.empty():
+                out_a.get_nowait()
+            while not out_b.empty():
+                out_b.get_nowait()
+
+            result = self.act("command", {"text": "/edit-prompt"})
+            self.assertEqual(result.kind, "local_context")
+            self.assertEqual(result.data["prompt_edit"]["text"], "测试提示词")
+            base_version = result.data["prompt_edit"]["base_version"]
+            self.assertEqual(base_version, self.controller.version)
+            # 提示词正文只走发起者的私有结果：别的标签页与任何快照都看不到
+            self.assertTrue(out_b.empty())
+            self.assertNotIn(
+                "测试提示词",
+                json.dumps(self.controller.snapshot(other), ensure_ascii=False),
+            )
+
+            result = self.act(
+                "prompt_edit_commit",
+                {"text": "  改过的提示词  ", "base_version": base_version},
+            )
+            self.assertTrue(result.ok, result.message)
+            self.assertEqual(result.kind, "prompt_edit_committed")
+            self.assertEqual(self.controller.state.session.system_prompt, "改过的提示词")
+
+            path = self.controller.state.session.path
+            header = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(header["system_prompt"], "测试提示词")   # 首行一个字节都不动
+            self.assertEqual(load_session(path).system_prompt, "改过的提示词")
+
+            events = []
+            while not out_b.empty():
+                events.append(out_b.get_nowait())
+            self.assertTrue(any(e["type"] == "settings_changed" for e in events))
+            self.assertNotIn("改过的提示词", json.dumps(events, ensure_ascii=False))
+            self.assertNotIn(
+                "改过的提示词",
+                json.dumps(self.controller.snapshot(other), ensure_ascii=False),
+            )
+        finally:
+            bus.unsubscribe(token_a)
+            bus.unsubscribe(token_b)
+
+    def test_prompt_edit_commit_rejects_blank_unchanged_and_stale(self):
+        self.act("send", {"text": "第一问"})
+        self.controller.drain_until_idle()
+        version = self.controller.version
+        for payload, status in [
+            ({"text": "   ", "base_version": version}, 422),
+            ({"text": "测试提示词", "base_version": version}, 422),
+            ({"text": "新提示词", "base_version": version - 1}, 409),
+        ]:
+            result = self.act("prompt_edit_commit", payload)
+            self.assertEqual(result.status, status, result.message)
+        self.assertEqual(self.controller.state.session.system_prompt, "测试提示词")
+        self.assertFalse(
+            [
+                entry
+                for entry in self.controller.state.session.entries
+                if entry.get("type") == "setting" and "system_prompt" in entry
+            ]
+        )
 
     def test_plain_terminal_goes_through_controller_without_double_output(self):
         action = Action("command", {"text": "/help"}, "terminal")

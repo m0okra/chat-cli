@@ -187,6 +187,7 @@ Block 与 notice 不做合并。
 | 输入区 | ↑↓ 历史（多行时光标优先移动，首行再按才翻历史）、Ctrl+A/E/U/K/W、Ctrl+←/→ 按词移动、Tab 补全 |
 | 树面板 | ↑↓ / PgUp / PgDn / Home / End / Enter / Esc，`u` 切换 user-only |
 | 预设面板（`/preset`） | ↑↓ / PgUp / PgDn / Home / End / Enter / Esc；行 = 文件名 / 模型 / 思考初值 |
+| 提示词编辑模式（`/edit-prompt`） | 与 `/edit` 同一套：Enter 提交、Ctrl+J / Alt+Enter 换行、Ctrl+C 清空、Esc 取消。区别只在 Esc **不恢复画面**（提示词没被预览过）与状态行文案 `编辑提示词` |
 
 `Esc` 用「优先级阶梯」而不是「看状态猜」，保证任何时刻按 Esc 的结果唯一。
 代价：**生成中不能开树**（要开先 Ctrl+C 掐掉）。
@@ -216,7 +217,7 @@ clear_transcript()                       # 切分支后重建
 supports_edit() -> bool
 save_view() / restore_view() / discard_view()   # Esc 恢复画面
 show_branch(session, focus_id=None)             # 清空重放并把某条消息滚到顶部
-begin_edit(text) / end_edit()                   # 亮蓝边框 + 常驻状态提示
+begin_edit(text, kind="message") / end_edit()    # 亮蓝边框 + 常驻状态提示；kind="prompt" 是 /edit-prompt
 ```
 
 **plain 后端的等价规则**（关键）：`set_input` 只记录，下一轮 `input()` 拿到空字符串就用记录值、
@@ -312,6 +313,49 @@ Ctrl+D 不退出程序；`/` 命令 Tab 补全在编辑模式下关闭，其余�
 鼠标选区与复制全部照旧。
 
 **plain 模式**：`/edit` 只提示 `/edit 仅在全屏 TUI 下可用`，不开面板、不碰会话。
+
+---
+
+## 5.2 `/edit-prompt` 规格
+
+目标：改**本会话存档**的系统提示词，下一轮请求即生效。**不**写回 `prompts/` 源文件、
+**不**新建会话、**不**动 `config.SYSTEM_PROMPT_FILE`——要换文件请用 `/set-prompt`。
+
+**进入**：`/edit-prompt`（不接受参数，带参数只提示用法）把当前 `session.system_prompt`
+预填进输入区并进入编辑模式。不开面板、不预览、不动 leaf/pending：提示词不是转录区的东西，
+没有"进入前的画面"要恢复。
+
+**键位与视觉**：与 `/edit` 同一套——Enter 提交、Ctrl+J / Alt+Enter 换行、Ctrl+C 清空、
+Esc 取消并清空输入、Ctrl+D 不退出；`/` 补全关闭，其余编辑器键/粘贴/滚动/鼠标照旧。
+输入区亮蓝边框，状态行右侧常驻 `编辑提示词`（`/edit` 是 `编辑模式`）。编辑区高度不变
+（`min(10, 30% 屏高)`）。
+
+**落盘**（`Session.append_prompt()`）：
+
+- 提交文本先 `strip()`（与读提示词文件、`prompt_status()` 同口径），空白直接拒绝；
+- 未落盘的会话只改内存 header（不为一条记录提前建文件）；
+- 已落盘的会话追加一条**只带 `system_prompt`** 的 `setting` 记录，文件首行一个字节都不动。
+  不能顺带写 `model_preset` / `thinking`——载入时缺字段沿用上一个值，带上反而把会话状态打回默认值；
+- 内存 header 的 `system_prompt_sha256` / `system_prompt_chars` 一律重算，不信任记录里的值。
+
+**载入**：`load_session()` 按文件顺序把 `setting` 叠加到内存 header，提示词记录同此处理
+（只认非空字符串）。所以 `Session.system_prompt`、`turn.py` 拼请求、`control.snapshot()`、
+`session_info.prompt_status()` 全部自动看到新值，读取路径不需要额外改动。
+
+**克隆语义**：
+
+- `clone_branch()`（`/clone`）只复制活动分支的记录，header 直接取 `source.system_prompt`
+  ——克隆出来的会话用的就是当前生效的那份提示词；
+- `clone_with_prompt()`（`/set-prompt`）复制整棵树时**丢掉提示词 setting 记录**。否则副本重载时
+  源会话最后一次编辑的内容会叠加到 header 上，把刚设定的新提示词覆盖回去，`/set-prompt` 静默失效。
+  副本以自己的 header 为准。
+
+**提交与反馈**：空白 → flash `提示词不能为空`；与当前存档逐字符相同（只统一 `\r\n` → `\n`）
+→ flash `提示词未改变`；两者都**留在编辑模式**、保留输入。变了 → 追加记录、退出编辑模式、
+清空输入，flash `提示词已更新 · N 字`。失败原因由控制层自己 flash（终端不消费
+`operation_result` 事件），成功只广播 `settings_changed`（带 `system_prompt_chars`），不重画转录区。
+
+**plain 模式**：`/edit-prompt` 只提示 `/edit-prompt 仅在全屏 TUI 下可用`，不碰会话。
 
 ---
 

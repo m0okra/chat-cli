@@ -19,7 +19,7 @@
   let clientId = sessionStorage.getItem('chatcli.client_id');
   let state = null, source = null, syncing = false, actionPending = false;
   const pendingActions = new Map();
-  let streaming = null, streamedEntry = null, modalKind = null, editing = null;
+  let streaming = null, streamedEntry = null, modalKind = null, editing = null, promptEditing = null;
   let treeMode = 'switch';
   // 展开过的思考块按消息 id 记住：重绘（新消息到达、其它标签页改动）后不把用户正在读的内容收回去。
   const expandedReasoning = new Set();
@@ -412,9 +412,10 @@
         ui.input.focus();
       }
       if (data.edit) { editing = { ...data.edit }; showEditModal(); }
+      if (data.prompt_edit) { promptEditing = { ...data.prompt_edit }; showPromptEditModal(); }
     } else if (data.kind === 'export') toast(data.message, 'info', 8000);
     else if (data.kind === 'process_exit') { setConnection(false, '进程已退出'); closeModal(); }
-    else if (name !== 'edit_preview' && data.message && !['message_started', 'accepted', 'branch_replaced', 'settings_changed', 'session_replaced', 'edit_committed'].includes(data.kind)) {
+    else if (name !== 'edit_preview' && data.message && !['message_started', 'accepted', 'branch_replaced', 'settings_changed', 'session_replaced', 'edit_committed', 'prompt_edit_committed'].includes(data.kind)) {
       toast(data.message);
     }
   }
@@ -876,8 +877,35 @@
       el('p', { class: 'modal-description', text: `${String(text || '').length} 字 · 仅本页显示。会话始终使用存档版本。` }),
       el('div', { class: 'field-note', style: { whiteSpace: 'pre-wrap', color: '#4c5e53', maxHeight: '40vh', overflow: 'auto' }, text: text || '(空)' }),
     );
-    ui.modalFooter.append(button('更换提示词', () => showPrompts(), 'button primary'));
+    ui.modalFooter.append(
+      button('编辑提示词', () => action('command', { text: '/edit-prompt' }), 'button'),
+      button('更换提示词', () => showPrompts(), 'button primary'),
+    );
     ui.modalFooter.classList.remove('hidden');
+  }
+  function showPromptEditModal() {
+    openModal('编辑系统提示词', 'prompt-edit');
+    renderPromptEditModal();
+  }
+  function renderPromptEditModal() {
+    if (!promptEditing) return;
+    ui.modalBody.replaceChildren(
+      el('p', { class: 'modal-description', text: '只改本会话存档的提示词：不写回 prompts/ 下的文件，也不新建会话，下一轮请求立即生效。关闭弹窗即放弃本次修改。' }),
+      el('label', { class: 'field-label', text: '系统提示词' }),
+      el('textarea', { class: 'field-textarea', id: 'prompt-edit-text', text: promptEditing.text }),
+      el('p', { class: 'field-note', text: `当前存档 ${promptEditing.text.length} 字 · 状态版本：v${promptEditing.base_version}` }),
+    );
+    ui.modalFooter.replaceChildren(
+      button('取消', () => { promptEditing = null; closeModal(); }, 'button'),
+      button('保存到本会话', async () => {
+        const text = $('prompt-edit-text').value;
+        const result = await action('prompt_edit_commit', { text, base_version: promptEditing.base_version });
+        if (result) { promptEditing = null; closeModal(); await sync(); toast('提示词已更新，下一轮请求生效'); }
+      }, 'button primary'),
+    );
+    ui.modalFooter.classList.remove('hidden');
+    $('prompt-edit-text').addEventListener('input', event => { promptEditing.text = event.target.value; });
+    $('prompt-edit-text').focus();
   }
   function showPrompts() {
     if (!state) return;
