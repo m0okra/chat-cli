@@ -55,6 +55,24 @@
     return node;
   }
   const button = (text, handler, className = 'button', extra = {}) => el('button', { class: className, type: 'button', text, onclick: handler, ...extra });
+  // 头像图标走内联 SVG（与主题开关同一套 .glyph 描边），createElement 造不出 SVG 节点；
+  // SVG_NS 复用下方会话树图形里的那一份。
+  function glyph(shapes, className = 'glyph') {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', className);
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const [tag, attrs] of shapes) {
+      const node = document.createElementNS(SVG_NS, tag);
+      for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+      svg.append(node);
+    }
+    return svg;
+  }
+  const ROLE_GLYPHS = {
+    user: [['circle', { cx: 12, cy: 7.5, r: 3.5 }], ['path', { d: 'M5 20a7 7 0 0 1 14 0' }]],
+    assistant: [['path', { d: 'M12 4.5v15M5.5 8.25l13 7.5M18.5 8.25l-13 7.5' }]],
+  };
   const escapeHTML = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const short = (text, length = 80) => String(text || '').replace(/\s+/g, ' ').trim().slice(0, length) || '(空消息)';
   const phaseText = { idle: '就绪', waiting: '等待模型…', thinking: '思考中…', answering: '回答中…' };
@@ -226,7 +244,7 @@
     }
     main.append(el('div', { class: 'message-footer' }, [el('span', { class: 'message-stats', text: stats || '' }), tools]));
     return el('article', { class: `message ${role}`, dataset: { messageId: message.id || 'streaming' } }, [
-      el('div', { class: 'message-role', text: role === 'user' ? '你' : '✳' }), main,
+      el('div', { class: 'message-role' }, [glyph(ROLE_GLYPHS[role === 'user' ? 'user' : 'assistant'])]), main,
     ]);
   }
 

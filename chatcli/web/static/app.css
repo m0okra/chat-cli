@@ -279,6 +279,16 @@ a:focus-visible {
   background: var(--line);
   margin: 0 6px;
 }
+/* 所有内联 SVG 图标共用一套描边规格：24 网格、2px 圆头圆角，靠 currentColor 跟随上下文颜色。
+   不用 ☀/☾/＋ 这类字体字形：字形的描边重量和左右边界不在字体间稳定，一粗一细、一月偏右，
+   没法靠 font-size 调平。同描边的路径则完全对齐。 */
+.glyph {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 /* 夜间模式开关：图标表示“点下去会进入的模式”，白天显月亮、夜间显太阳。
    两个字形堆在同一个网格单元里交叉淡入淡出，不产生跳动或位移。 */
 .theme-toggle {
@@ -298,17 +308,10 @@ a:focus-visible {
   background: var(--soft);
   color: var(--accent-ink);
 }
-/* 图标用内联 SVG 而不是 ☀/☾ 字形：字形的描边重量和左右边界不在字体间稳定，
-   一粗一细、一月偏右，没法靠 font-size 调平。两条同描边的路径则完全对齐。 */
 .theme-toggle .glyph {
   grid-area: 1 / 1;
   width: 18px;
   height: 18px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
   transition: opacity 0.3s ease, transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 /* 字形可见性由根上的 data-theme 驱动，而不是 aria-checked：
@@ -384,6 +387,11 @@ a:focus-visible {
   text-align: center;
   color: var(--icon);
   font-weight: 400;
+}
+.nav-action .icon.glyph {
+  width: 18px;
+  height: 18px;
+  flex: none;
 }
 .nav-action kbd {
   margin-left: auto;
@@ -544,10 +552,10 @@ a:focus-visible {
 }
 .welcome-symbol {
   display: block;
+  width: 40px;
+  height: 40px;
+  margin: 0 auto 25px;
   color: var(--accent-ink);
-  font-size: 2.5em;
-  line-height: 1;
-  margin-bottom: 25px;
 }
 .welcome h1 {
   font-size: var(--text-display);
@@ -583,9 +591,8 @@ a:focus-visible {
   animation: appear 0.2s ease;
 }
 .message-role {
-  font-size: var(--text-micro);
-  width: 29px;
-  height: 29px;
+  width: 30px;
+  height: 30px;
   border: 1px solid var(--control-line);
   border-radius: 50%;
   display: grid;
@@ -593,11 +600,14 @@ a:focus-visible {
   color: var(--icon);
   background: var(--surface-hover);
 }
+.message-role .glyph {
+  width: 16px;
+  height: 16px;
+}
 .message.assistant .message-role {
   background: var(--accent);
   color: var(--on-accent);
   border-color: var(--accent);
-  font-size: calc(var(--text-micro) * 1.25);
 }
 .message-main {
   min-width: 0;
