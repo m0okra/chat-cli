@@ -1557,10 +1557,12 @@ class ScrollAndDockTests(unittest.TestCase):
 
         old_prompt_file = config.SYSTEM_PROMPT_FILE
         self.addCleanup(setattr, config, "SYSTEM_PROMPT_FILE", old_prompt_file)
+        old_prompts_dir = config.PROMPTS_DIR
+        self.addCleanup(setattr, config, "PROMPTS_DIR", old_prompts_dir)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        new_prompt = Path(tmp.name) / "new-prompt.md"
-        new_prompt.write_text("新的提示词", encoding="utf-8")
+        config.PROMPTS_DIR = Path(tmp.name)
+        (config.PROMPTS_DIR / "new-prompt.md").write_text("新的提示词", encoding="utf-8")
 
         tui, term = self.make(width=60, height=14)
         tui.block("旧会话的内容")
@@ -1570,7 +1572,7 @@ class ScrollAndDockTests(unittest.TestCase):
         ui_module.set_current(tui)
         try:
             with mock.patch.object(ui_module, "_current", tui):
-                dispatch(state, "/set-prompt", str(new_prompt))
+                dispatch(state, "/set-prompt", "new-prompt")
         finally:
             ui_module.set_current(previous)
         tui.app.render_frame()

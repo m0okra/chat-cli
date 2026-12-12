@@ -68,7 +68,9 @@ class RunTuiIntegrationTests(unittest.TestCase):
             config.SESSIONS_DIR,
             config.EXPORTS_DIR,
             config.SYSTEM_PROMPT_FILE,
+            config.DEFAULT_PROMPT_FILE,
             config.PRESETS_DIR,
+            config.PROMPTS_DIR,
             config.SHOW_REASONING,
             api.stream_chat,
         )
@@ -77,7 +79,10 @@ class RunTuiIntegrationTests(unittest.TestCase):
         config.SESSIONS_DIR = base / "sessions"
         config.EXPORTS_DIR = base / "exports"
         config.SYSTEM_PROMPT_FILE = prompt
+        config.DEFAULT_PROMPT_FILE = prompt
         config.PRESETS_DIR = base / "presets"
+        config.PROMPTS_DIR = base / "prompts"
+        config.PROMPTS_DIR.mkdir()
         presets.reset_state()
         presets.ensure_dir()
         presets.write_default("test.json", api_key="k", base_url="https://gw.example/v1")
@@ -100,7 +105,9 @@ class RunTuiIntegrationTests(unittest.TestCase):
             config.SESSIONS_DIR,
             config.EXPORTS_DIR,
             config.SYSTEM_PROMPT_FILE,
+            config.DEFAULT_PROMPT_FILE,
             config.PRESETS_DIR,
+            config.PROMPTS_DIR,
             config.SHOW_REASONING,
             api.stream_chat,
         ) = self._saved
@@ -252,7 +259,7 @@ class RunTuiIntegrationTests(unittest.TestCase):
 
     def test_set_prompt_switches_prompt_and_session_for_next_turn(self) -> None:
         """回归：/set-prompt 后主循环闭包还拿着旧会话，下一轮会写回旧文件。"""
-        alt = config.SYSTEM_PROMPT_FILE.parent / "alt.md"
+        alt = config.PROMPTS_DIR / "alt.md"
         alt.write_text("PROMPT B", encoding="utf-8")
         state = ChatState(new_session("PROMPT A"))
 
@@ -264,7 +271,7 @@ class RunTuiIntegrationTests(unittest.TestCase):
             yield "finish", "stop"
 
         api.stream_chat = recording_stream
-        script = [[Key(char)] for char in f"/set-prompt {alt}"] + [[Key("\r")]]
+        script = [[Key(char)] for char in "/set-prompt alt"] + [[Key("\r")]]
         script += [[Key(char)] for char in "新问题"] + [[Key("\r")]]
         script += [[] for _ in range(120)]
         self.reader.script = script

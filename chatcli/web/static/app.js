@@ -401,6 +401,7 @@
     else if (data.kind === 'panel') {
       if (data.panel === 'resume') showResume(data.sessions || []);
       else if (data.panel === 'preset') showPresets();
+      else if (data.panel === 'prompt') showPrompts();
       else if (data.panel === 'tree') showTree('switch');
       else if (data.panel === 'edit') showTree('edit');
     } else if (data.kind === 'local_context') {
@@ -875,19 +876,26 @@
       el('p', { class: 'modal-description', text: `${String(text || '').length} 字 · 仅本页显示。会话始终使用存档版本。` }),
       el('div', { class: 'field-note', style: { whiteSpace: 'pre-wrap', color: '#4c5e53', maxHeight: '40vh', overflow: 'auto' }, text: text || '(空)' }),
     );
-    ui.modalFooter.append(button('使用本机文件更换提示词', () => showSetPrompt(), 'button primary'));
+    ui.modalFooter.append(button('更换提示词', () => showPrompts(), 'button primary'));
     ui.modalFooter.classList.remove('hidden');
   }
-  function showSetPrompt() {
-    openModal('更换系统提示词', 'set-prompt');
-    ui.modalBody.append(el('p', { class: 'modal-description', text: '输入服务端本机文件路径。应用会复制整棵会话树并创建新会话，原会话保留；首版不提供网页文件上传。' }), el('label', { class: 'field-label', text: '提示词文件路径' }), el('input', { class: 'field-input', id: 'prompt-path', placeholder: 'D:\\path\\to\\prompt.md' }));
-    ui.modalFooter.append(button('取消', () => showSystem(), 'button'), button('更换并创建新会话', async () => {
-      const path = $('prompt-path').value;
-      const result = await action('set_prompt', { path });
-      if (result) { closeModal(); await sync(); }
-    }, 'button primary'));
-    ui.modalFooter.classList.remove('hidden');
-    $('prompt-path').focus();
+  function showPrompts() {
+    if (!state) return;
+    openModal('更换系统提示词', 'prompt');
+    const grid = el('div', { class: 'preset-grid' });
+    for (const prompt of state.settings.prompts) {
+      const current = prompt.name === state.settings.prompt_file;
+      grid.append(el('button', {
+        type: 'button', class: `preset-row${current ? ' selected' : ''}`,
+        disabled: !prompt.valid || state.generation.active ? '' : null,
+        onclick: async () => { closeModal(); await action('set_prompt', { name: prompt.name }); },
+      }, [
+        el('span', { class: 'preset-name', text: prompt.name }),
+        el('span', { class: 'preset-model', text: prompt.valid ? `${prompt.chars} 字` : prompt.error }),
+        el('span', { class: 'preset-provider', text: current ? '当前' : '' }),
+      ]));
+    }
+    ui.modalBody.append(el('p', { class: 'modal-description', text: '提示词文件只保存在服务端 prompts/ 目录，网页不上传文件。更换会复制整棵会话树并创建新会话，原会话保留。' }), grid);
   }
 
   function hideSuggestions() {

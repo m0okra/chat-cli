@@ -18,7 +18,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import api, config, console, edit, presets, providers, ui
+from . import api, config, console, edit, presets, prompts, providers, ui
 from .commands import COMMAND_HINTS, ChatState
 from .export import write_branch_markdown
 from .session_info import context_info, count_branches, prompt_status, session_tokens
@@ -43,7 +43,7 @@ WEB_COMMAND_HINTS: list[tuple[str, str]] = [
     ("/export", "导出当前分支为 Markdown"),
     ("/new", "新开会话"),
     ("/clone", "复制当前分支为新会话"),
-    ("/set-prompt", "换提示词并复制为新会话"),
+    ("/set-prompt", "换提示词并复制为新会话；无参数时打开面板"),
     ("/resume", "打开恢复会话面板"),
     ("/session", "查看当前会话信息"),
     ("/system", "查看系统提示词"),
@@ -61,7 +61,7 @@ WEB_HELP_TEXT = """\
 /export          把当前分支导出为 Markdown（正文，不含思考）
 /new             新开一个会话（当前会话保留，可 /resume 找回）
 /clone           把当前分支复制成新会话
-/set-prompt <本机路径> 换提示词并整份复制成新会话
+/set-prompt [文件名] 换提示词并整份复制成新会话；不带参数打开提示词面板
 /resume [id]     不带参数打开恢复面板；给会话 id 直接恢复
 /session         查看当前会话信息（仅本页显示）
 /system          查看本会话存档的系统提示词（仅本页显示）
@@ -461,7 +461,8 @@ class SessionController:
                     "thinking_config": dict(preset.thinking), "sampling": dict(preset.sampling),
                     "sampling_sent": sorted(providers.sampling_keys(preset.provider)),
                     "api_key_set": bool(preset.api_key), "dirty": presets.is_dirty(),
-                    "presets": self._preset_list(),
+                    "presets": self._preset_list(), "prompts": prompts.entries(),
+                    "prompt_file": config.SYSTEM_PROMPT_FILE.name,
                 },
                 "generation": copy.deepcopy(self.generation),
                 "local": self._local_snapshot(ctx),
@@ -675,7 +676,7 @@ class SessionController:
         elif name == "show_reasoning":
             self._show_reasoning(action, action.payload.get("enabled"))
         elif name == "set_prompt":
-            self._set_prompt(action, str(action.payload.get("path", "")))
+            self._set_prompt(action, str(action.payload.get("name", "")))
         elif name == "export":
             self._export(action)
         elif name == "branch_select":
@@ -908,12 +909,13 @@ class SessionController:
         self._shared_change("settings_changed", {"show_reasoning": enabled})
         self._result(action, ActionResult(True, 200, "已显示思考" if enabled else "已隐藏思考（仍生成并存档）", "settings_changed"))
 
-    def _set_prompt(self, action: Action, path: str) -> None:
-        if not path.strip():
-            return self._fail(action, "请提供本机提示词文件路径", 422)
+    def _set_prompt(self, action: Action, name: str) -> None:
+        if not name.strip():
+            return self._result(action, ActionResult(True, 200, "请选择一个提示词", "panel", {"panel": "prompt"}))
         try:
+            path = prompts.find_path(name)
             prompt = config.read_system_prompt_file(path)
-        except SystemExit as exc:
+        except (prompts.PromptError, SystemExit) as exc:
             return self._fail(action, str(exc), 400)
         if prompt == self.state.session.system_prompt:
             config.set_system_prompt_file(path)

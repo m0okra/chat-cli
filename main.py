@@ -6,8 +6,8 @@
   思考强度 / 采样）：`-m/--model-preset` 选文件，不给就用文件名升序第一个；会话内
   `/preset` 切换、TUI 下 Ctrl+P 轮换。`presets/` 为空时自动生成一份 `default.json`
   （恢复会话时改用会话里记录的文件名）然后退出，等用户填 api_key / base_url。
-- 系统提示词默认来自同目录 prompt.md（可用 -p/--prompt-file 换成别的文件）；新会话把它
-  存档进会话文件，继续会话时从存档重放；会话内 `/set-prompt` 换掉存档、整份复制成新会话
+- 系统提示词默认来自同目录 prompt.md（-p/--prompt-file 换成 prompts/ 下的另一个文件名）；新会话
+  把它存档进会话文件，继续会话时从存档重放；会话内 `/set-prompt` 换掉存档、整份复制成新会话
 - 思考开关是**会话级运行时状态**：切 preset 时按文件里的 enabled 重置，`/think` 改它，
   随会话存档并在 resume 时恢复
 - 思考内容的**显示**是进程级开关：`--hide-reasoning` 定初值，`/show-reasoning on|off`
@@ -37,7 +37,7 @@ import ipaddress
 import re
 import sys
 
-from chatcli import api, config, console, presets, ui
+from chatcli import api, config, console, presets, prompts, ui
 from chatcli.commands import COMMAND_HINTS, ChatState, dispatch
 from chatcli.session_info import context_info
 from chatcli.sessions import (
@@ -92,8 +92,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
              "与 --continue/--resume/--session 同用时，若真的恢复了已有会话则提示并忽略",
     )
     parser.add_argument(
-        "-p", "--prompt-file", metavar="PATH",
-        help="新会话使用的系统提示词文件（默认 prompt.md，相对当前目录解析）；"
+        "-p", "--prompt-file", metavar="NAME",
+        help="新会话使用的系统提示词（prompts/ 下的文件名，可省 .md；默认 prompt.md）；"
              "与 --continue/--resume/--session 同用时，若真的恢复了已有会话则提示并忽略",
     )
     parser.add_argument(
@@ -129,9 +129,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def apply_prompt_file(args: argparse.Namespace) -> None:
-    """新建会话前应用 -p；没给就什么都不做（沿用默认 prompt.md）。"""
-    if args.prompt_file:
-        config.set_system_prompt_file(args.prompt_file)
+    """新建会话前应用 -p（prompts/ 下的文件名）；没给就什么都不做（沿用默认 prompt.md）。
+
+    名字解析失败按致命错误处理：启动阶段就把错报出来，而不是等建会话时才炸。
+    """
+    if not args.prompt_file:
+        return
+    try:
+        config.set_system_prompt_file(prompts.find_path(args.prompt_file))
+    except prompts.PromptError as exc:
+        raise SystemExit(f"无法加载提示词：{exc}") from exc
 
 
 def apply_display_flags(args: argparse.Namespace) -> None:
@@ -500,7 +507,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0   # --resume 里取消了
 
     if is_new:
-        apply_prompt_file(args)
+        try:
+            apply_prompt_file(args)
+        except SystemExit as exc:
+            return _fail(str(exc))
         # 空目录引导失败时直接退出；成功才建会话
         failed = _activate_for_new_session(args)
         if failed:

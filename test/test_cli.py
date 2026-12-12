@@ -50,19 +50,25 @@ class ChatTestBase(unittest.TestCase):
         self.prompt_file.write_text("TEST SYSTEM PROMPT", encoding="utf-8")
         self.sessions_dir = base / "sessions"
         self.presets_dir = base / "presets"
+        self.prompts_dir = base / "prompts"
+        self.prompts_dir.mkdir()
 
         self._saved = {
             "SYSTEM_PROMPT_FILE": config.SYSTEM_PROMPT_FILE,
+            "DEFAULT_PROMPT_FILE": config.DEFAULT_PROMPT_FILE,
             "SESSIONS_DIR": config.SESSIONS_DIR,
             "EXPORTS_DIR": config.EXPORTS_DIR,
             "PRESETS_DIR": config.PRESETS_DIR,
+            "PROMPTS_DIR": config.PROMPTS_DIR,
             "SHOW_REASONING": config.SHOW_REASONING,
             "stream_chat": api.stream_chat,
         }
         config.SYSTEM_PROMPT_FILE = self.prompt_file
+        config.DEFAULT_PROMPT_FILE = self.prompt_file
         config.SESSIONS_DIR = self.sessions_dir
         config.EXPORTS_DIR = base / "exports"
         config.PRESETS_DIR = self.presets_dir
+        config.PROMPTS_DIR = self.prompts_dir
         presets.reset_state()
         presets.ensure_dir()
         if self.WRITE_PRESETS:
@@ -77,9 +83,11 @@ class ChatTestBase(unittest.TestCase):
 
     def tearDown(self) -> None:
         config.SYSTEM_PROMPT_FILE = self._saved["SYSTEM_PROMPT_FILE"]
+        config.DEFAULT_PROMPT_FILE = self._saved["DEFAULT_PROMPT_FILE"]
         config.SESSIONS_DIR = self._saved["SESSIONS_DIR"]
         config.EXPORTS_DIR = self._saved["EXPORTS_DIR"]
         config.PRESETS_DIR = self._saved["PRESETS_DIR"]
+        config.PROMPTS_DIR = self._saved["PROMPTS_DIR"]
         config.SHOW_REASONING = self._saved["SHOW_REASONING"]
         api.stream_chat = self._saved["stream_chat"]
         presets.reset_state()
@@ -962,7 +970,7 @@ class SetPromptCommandTests(ChatTestBase):
     """`/set-prompt`：整份复制会话，只换系统提示词（外加 id/时间戳）。"""
 
     def prompt(self, text: str = "NEW PROMPT", name: str = "new.md") -> Path:
-        path = self.prompt_file.parent / name
+        path = self.prompts_dir / name
         path.write_text(text, encoding="utf-8")
         return path
 
@@ -982,7 +990,7 @@ class SetPromptCommandTests(ChatTestBase):
         source_objects = self.objects(source)
         new = self.prompt()
 
-        code, out = self.run_cli([f"/set-prompt {new}", "/exit"], argv=["--continue"])
+        code, out = self.run_cli([f"/set-prompt {new.name}", "/exit"], argv=["--continue"])
         self.assertEqual(code, 0)
         forked = self.forked(source)
 
@@ -1001,7 +1009,7 @@ class SetPromptCommandTests(ChatTestBase):
         source_header = self.objects(source)[0]
         new = self.prompt()
 
-        self.run_cli([f"/set-prompt {new}", "/exit"], argv=["--continue"])
+        self.run_cli([f"/set-prompt {new.name}", "/exit"], argv=["--continue"])
         header = self.objects(self.forked(source))[0]
 
         self.assertEqual(header["system_prompt"], "NEW PROMPT")
@@ -1036,7 +1044,7 @@ class SetPromptCommandTests(ChatTestBase):
         new = self.prompt()
 
         code, out = self.run_cli(
-            [f"/set-prompt {new}", "/session", "/exit"], argv=["--continue"]
+            [f"/set-prompt {new.name}", "/session", "/exit"], argv=["--continue"]
         )
         self.assertEqual(code, 0)
         self.assertEqual(source.read_bytes(), before)
@@ -1055,7 +1063,7 @@ class SetPromptCommandTests(ChatTestBase):
         source = self.only_session()
         new = self.prompt()
 
-        self.run_cli([f"/set-prompt {new}", "第二句", "/exit"], argv=["--continue"])
+        self.run_cli([f"/set-prompt {new.name}", "第二句", "/exit"], argv=["--continue"])
         forked = self.forked(source)
 
         self.assertEqual(
@@ -1077,7 +1085,7 @@ class SetPromptCommandTests(ChatTestBase):
         same = self.prompt("TEST SYSTEM PROMPT", "same.md")
 
         code, out = self.run_cli(
-            [f"/set-prompt {same}", "/session", "/exit"], argv=["--continue"]
+            [f"/set-prompt {same.name}", "/session", "/exit"], argv=["--continue"]
         )
         self.assertEqual(code, 0)
         self.assertEqual(self.session_files(), [source])
@@ -1089,10 +1097,9 @@ class SetPromptCommandTests(ChatTestBase):
     def test_missing_or_empty_file_changes_nothing(self) -> None:
         self.run_cli(["第一句", "/exit"])
         source = self.only_session()
-        missing = self.prompt_file.parent / "not-there.md"
-        empty = self.prompt("   \n", "empty.md")
+        self.prompt("   \n", "empty.md")
 
-        for bad in (missing, empty):
+        for bad in ("not-there.md", "empty"):
             code, out = self.run_cli(
                 [f"/set-prompt {bad}", "第二句", "/exit"], argv=["--continue"]
             )
@@ -1103,25 +1110,39 @@ class SetPromptCommandTests(ChatTestBase):
         # 两次失败都没有拦住后续对话：消息仍然写回原会话
         self.assertEqual(len(self.messages(source)), 6)
 
-    def test_relative_path_resolves_against_cwd(self) -> None:
+    def test_name_is_matched_inside_prompts_dir_and_extension_is_optional(self) -> None:
         self.run_cli(["第一句", "/exit"])
         source = self.only_session()
-        relative = self.prompt("REL PROMPT", "relative.md")
+        named = self.prompt("REL PROMPT", "relative.md")
         old_cwd = os.getcwd()
-        os.chdir(relative.parent)
+        os.chdir(self.prompt_file.parent)
         self.addCleanup(os.chdir, old_cwd)
 
-        self.run_cli(["/set-prompt relative.md", "/exit"], argv=["--continue"])
+        self.run_cli(["/set-prompt RELATIVE", "/exit"], argv=["--continue"])
 
-        self.assertEqual(config.SYSTEM_PROMPT_FILE, relative.resolve())
+        self.assertEqual(config.SYSTEM_PROMPT_FILE, named.resolve())
         self.assertEqual(
             self.objects(self.forked(source))[0]["system_prompt"], "REL PROMPT"
         )
 
+    def test_path_argument_is_rejected(self) -> None:
+        self.run_cli(["第一句", "/exit"])
+        source = self.only_session()
+        new = self.prompt()
+
+        code, out = self.run_cli(
+            [f"/set-prompt {new}", "/exit"], argv=["--continue"]
+        )
+
+        self.assertEqual(code, 0)
+        self.assertIn("不能带路径", out)
+        self.assertEqual(self.session_files(), [source])
+        self.assertEqual(config.SYSTEM_PROMPT_FILE, self.prompt_file)
+
     def test_unsaved_session_stays_unsaved(self) -> None:
         new = self.prompt()
 
-        code, out = self.run_cli([f"/set-prompt {new}", "/system", "/exit"])
+        code, out = self.run_cli([f"/set-prompt {new.name}", "/system", "/exit"])
         self.assertEqual(code, 0)
         self.assertEqual(self.session_files(), [])
         self.assertIn("[已更换提示词]", out)
@@ -1129,11 +1150,14 @@ class SetPromptCommandTests(ChatTestBase):
         self.assertIn("NEW PROMPT", out)
         self.assertNotIn("继续本会话", out)
 
-    def test_without_argument_prints_usage(self) -> None:
-        code, out = self.run_cli(["/set-prompt", "/session", "/exit"])
+    def test_without_argument_lists_prompts(self) -> None:
+        self.prompt("ANOTHER", "another.md")
+        code, out = self.run_cli(["/set-prompt", "/exit"])
         self.assertEqual(code, 0)
-        self.assertIn("[用法] /set-prompt", out)
-        self.assertIn("与当前 prompt.md 一致", out)
+        self.assertIn("/set-prompt <文件名>", out)
+        self.assertIn("可用提示词", out)
+        self.assertIn("another.md", out)
+        self.assertIn("prompt.md", out)
         self.assertEqual(self.session_files(), [])
 
 
@@ -1334,16 +1358,16 @@ class ExportCommandTests(ChatTestBase):
 
 
 class PromptFileTests(ChatTestBase):
-    """-p/--prompt-file：进程级换提示词文件，恢复已有会话时提示并忽略。"""
+    """-p/--prompt-file：按 prompts/ 下的文件名换提示词，恢复已有会话时提示并忽略。"""
 
     def custom_prompt(self, text: str = "CUSTOM PROMPT", name: str = "custom.md") -> Path:
-        path = self.prompt_file.parent / name
+        path = self.prompts_dir / name
         path.write_text(text, encoding="utf-8")
         return path
 
     def test_new_session_uses_custom_prompt(self) -> None:
         custom = self.custom_prompt()
-        code, _ = self.run_cli(["你好", "/exit"], argv=["-p", str(custom)])
+        code, _ = self.run_cli(["你好", "/exit"], argv=["-p", custom.name])
         self.assertEqual(code, 0)
 
         header = self.objects()[0]
@@ -1357,16 +1381,23 @@ class PromptFileTests(ChatTestBase):
             {"role": "system", "content": "CUSTOM PROMPT"},
         )
 
-    def test_relative_path_resolves_against_cwd(self) -> None:
+    def test_name_is_resolved_inside_prompts_dir_not_cwd(self) -> None:
         custom = self.custom_prompt("REL PROMPT", "relative.md")
         old_cwd = os.getcwd()
-        os.chdir(custom.parent)
+        os.chdir(self.prompt_file.parent)
         self.addCleanup(os.chdir, old_cwd)
 
-        self.run_cli(["问题", "/exit"], argv=["-p", "relative.md"])
+        self.run_cli(["问题", "/exit"], argv=["-p", "relative"])
 
         self.assertEqual(config.SYSTEM_PROMPT_FILE, custom.resolve())
         self.assertEqual(self.objects()[0]["system_prompt"], "REL PROMPT")
+
+    def test_path_argument_is_rejected(self) -> None:
+        custom = self.custom_prompt()
+        code, _out = self.run_cli(["问题", "/exit"], argv=["-p", str(custom)])
+        self.assertEqual(code, 1)
+        self.assertIn("不能带路径", self.last_stderr)
+        self.assertEqual(self.session_files(), [])
 
     def test_ignored_when_continuing(self) -> None:
         self.run_cli(["第一句", "/exit"])
@@ -1374,7 +1405,7 @@ class PromptFileTests(ChatTestBase):
         self.requests.clear()
 
         code, out = self.run_cli(
-            ["第二句", "/exit"], argv=["--continue", "-p", str(custom)]
+            ["第二句", "/exit"], argv=["--continue", "-p", custom.name]
         )
         self.assertEqual(code, 0)
         self.assertIn("已忽略", out)
@@ -1383,8 +1414,7 @@ class PromptFileTests(ChatTestBase):
 
     def test_missing_file_not_validated_when_ignored(self) -> None:
         self.run_cli(["第一句", "/exit"])
-        missing = self.prompt_file.parent / "not-there.md"
-        code, out = self.run_cli(["/exit"], argv=["--continue", "-p", str(missing)])
+        code, out = self.run_cli(["/exit"], argv=["--continue", "-p", "not-there.md"])
         self.assertEqual(code, 0)
         self.assertIn("已忽略", out)
 
@@ -1394,7 +1424,7 @@ class PromptFileTests(ChatTestBase):
         custom = self.custom_prompt()
 
         code, out = self.run_cli(
-            ["/exit"], argv=["--session", session_id[:4], "-p", str(custom)]
+            ["/exit"], argv=["--session", session_id[:4], "-p", custom.name]
         )
         self.assertEqual(code, 0)
         self.assertIn("已忽略", out)
@@ -1404,14 +1434,14 @@ class PromptFileTests(ChatTestBase):
         self.run_cli(["问题", "/exit"])
         custom = self.custom_prompt()
 
-        code, out = self.run_cli(["1", "/exit"], argv=["--resume", "-p", str(custom)])
+        code, out = self.run_cli(["1", "/exit"], argv=["--resume", "-p", custom.name])
         self.assertEqual(code, 0)
         self.assertIn("已忽略", out)
 
     def test_continue_without_sessions_still_applies(self) -> None:
         custom = self.custom_prompt()
         code, out = self.run_cli(
-            ["问题", "/exit"], argv=["--continue", "-p", str(custom)]
+            ["问题", "/exit"], argv=["--continue", "-p", custom.name]
         )
         self.assertEqual(code, 0)
         self.assertIn("已新开一个", out)
@@ -1420,7 +1450,7 @@ class PromptFileTests(ChatTestBase):
 
     def test_new_command_keeps_custom_prompt(self) -> None:
         custom = self.custom_prompt()
-        self.run_cli(["甲", "/new", "乙", "/exit"], argv=["-p", str(custom)])
+        self.run_cli(["甲", "/new", "乙", "/exit"], argv=["-p", custom.name])
 
         headers = [read_jsonl(path)[0] for path in self.session_files()]
         self.assertEqual(len(headers), 2)
@@ -1428,23 +1458,21 @@ class PromptFileTests(ChatTestBase):
             self.assertEqual(header["system_prompt"], "CUSTOM PROMPT")
 
     def test_missing_or_empty_file_fails_before_writing(self) -> None:
-        missing = self.prompt_file.parent / "not-there.md"
-        code, _out = self.run_cli(["问题", "/exit"], argv=["-p", str(missing)])
+        code, _out = self.run_cli(["问题", "/exit"], argv=["-p", "not-there.md"])
         self.assertEqual(code, 1)
-        self.assertIn("找不到系统提示词文件", self.last_stderr)
+        self.assertIn("文件不存在", self.last_stderr)
         self.assertEqual(self.session_files(), [])
 
-        empty = self.custom_prompt("   \n", "empty.md")
-        code, _out = self.run_cli(["问题", "/exit"], argv=["-p", str(empty)])
+        self.custom_prompt("   \n", "empty.md")
+        code, _out = self.run_cli(["问题", "/exit"], argv=["-p", "empty.md"])
         self.assertEqual(code, 1)
         self.assertIn("系统提示词文件是空的", self.last_stderr)
         self.assertEqual(self.session_files(), [])
 
     def test_missing_file_exits_nonzero_in_real_cli(self) -> None:
         """真进程：报错文本由解释器在顶层打到 stderr，退出码 1。"""
-        missing = self.prompt_file.parent / "not-there.md"
         result = subprocess.run(
-            [sys.executable, str(ROOT / "main.py"), "-p", str(missing)],
+            [sys.executable, str(ROOT / "main.py"), "-p", "not-there.md"],
             cwd=str(ROOT),
             capture_output=True,
             text=True,
@@ -1453,21 +1481,14 @@ class PromptFileTests(ChatTestBase):
             stdin=subprocess.DEVNULL,
         )
         self.assertEqual(result.returncode, 1)
-        self.assertIn("找不到系统提示词文件", result.stderr)
-
-    def test_directory_is_not_a_prompt_file(self) -> None:
-        code, _out = self.run_cli(
-            ["问题", "/exit"], argv=["-p", str(self.prompt_file.parent)]
-        )
-        self.assertEqual(code, 1)
-        self.assertEqual(self.session_files(), [])
+        self.assertIn("文件不存在", result.stderr)
 
     def test_status_line_names_current_file(self) -> None:
         custom = self.custom_prompt()
-        self.run_cli(["问题", "/exit"], argv=["-p", str(custom)])
+        self.run_cli(["问题", "/exit"], argv=["-p", custom.name])
 
         _, out = self.run_cli(
-            ["/session", "/exit"], argv=["--continue", "-p", str(custom)]
+            ["/session", "/exit"], argv=["--continue", "-p", custom.name]
         )
         self.assertIn("与当前 custom.md 一致", out)
 

@@ -23,12 +23,15 @@ REQUEST_TIMEOUT = (15, 300)  # (连接, 读取) 秒
 # 仓库根目录（chatcli/ 的上一层），prompt.md 与 sessions/ 都在那里
 ROOT_DIR = Path(__file__).resolve().parent.parent
 # 默认提示词文件；`-p/--prompt-file` 会经 set_system_prompt_file() 覆盖本进程的值
-SYSTEM_PROMPT_FILE = ROOT_DIR / "prompt.md"
+DEFAULT_PROMPT_FILE = ROOT_DIR / "prompt.md"
+SYSTEM_PROMPT_FILE = DEFAULT_PROMPT_FILE
 SESSIONS_DIR = ROOT_DIR / "sessions"
 # /export 的落点：与 sessions/ 并列，整目录已纳入 .gitignore
 EXPORTS_DIR = ROOT_DIR / "exports"
 # `-m/--model-preset` 与 `/preset` 只认这个目录下的 json 文件
 PRESETS_DIR = ROOT_DIR / "presets"
+# `-p/--prompt-file` 与 `/set-prompt` 只认这个目录下的 md 文件（外加 DEFAULT_PROMPT_FILE）
+PROMPTS_DIR = ROOT_DIR / "prompts"
 # 目录为空时自动生成的文件名（恢复会话时改用会话里记录的那个名字）
 DEFAULT_PRESET_NAME = "default.json"
 PRESETS_GITIGNORE = "*\n!.gitignore\n"

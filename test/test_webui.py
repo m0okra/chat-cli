@@ -25,12 +25,16 @@ class WebUITestBase(unittest.TestCase):
         self.base = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
         self.saved = (
             config.SESSIONS_DIR, config.EXPORTS_DIR, config.SYSTEM_PROMPT_FILE,
-            config.PRESETS_DIR, config.SHOW_REASONING, api.stream_chat,
+            config.PRESETS_DIR, config.PROMPTS_DIR, config.DEFAULT_PROMPT_FILE,
+            config.SHOW_REASONING, api.stream_chat,
         )
         config.SESSIONS_DIR = self.base / "sessions"
         config.EXPORTS_DIR = self.base / "exports"
         config.SYSTEM_PROMPT_FILE = self.base / "prompt.md"
         config.SYSTEM_PROMPT_FILE.write_text("测试提示词", encoding="utf-8")
+        config.DEFAULT_PROMPT_FILE = config.SYSTEM_PROMPT_FILE
+        config.PROMPTS_DIR = self.base / "prompts"
+        config.PROMPTS_DIR.mkdir()
         config.PRESETS_DIR = self.base / "presets"
         presets.reset_state()
         presets.ensure_dir()
@@ -49,7 +53,8 @@ class WebUITestBase(unittest.TestCase):
         self.controller.cancel.set()
         ui.set_current(self.old_ui)
         (config.SESSIONS_DIR, config.EXPORTS_DIR, config.SYSTEM_PROMPT_FILE,
-         config.PRESETS_DIR, config.SHOW_REASONING, api.stream_chat) = self.saved
+         config.PRESETS_DIR, config.PROMPTS_DIR, config.DEFAULT_PROMPT_FILE,
+         config.SHOW_REASONING, api.stream_chat) = self.saved
         presets.reset_state()
 
     def stream(self, messages):
@@ -328,12 +333,29 @@ class WebUITestBase(unittest.TestCase):
         old_id = self.controller.state.session.id
         self.act("clone")
         self.assertNotEqual(self.controller.state.session.id, old_id)
-        prompt = self.base / "new-prompt.md"
+        prompt = config.PROMPTS_DIR / "new-prompt.md"
         prompt.write_text("新的系统提示词", encoding="utf-8")
-        self.act("set_prompt", {"path": str(prompt)})
+        self.act("set_prompt", {"name": prompt.name})
         self.assertEqual(self.controller.state.session.system_prompt, "新的系统提示词")
         result = self.act("export")
         self.assertTrue(Path(result.data["path"]).is_file())
+
+    def test_set_prompt_without_name_opens_panel(self):
+        (config.PROMPTS_DIR / "另一个.md").write_text("另一个提示词", encoding="utf-8")
+        result = self.act("set_prompt", {})
+        self.assertEqual(result.data["panel"], "prompt")
+        listed = self.controller.snapshot(self.client)["settings"]
+        self.assertEqual(listed["prompt_file"], "prompt.md")
+        self.assertEqual(
+            [(item["name"], item["valid"]) for item in listed["prompts"]],
+            [("prompt.md", True), ("另一个.md", True)],
+        )
+
+    def test_set_prompt_rejects_paths_and_unknown_names(self):
+        for bad in (str(config.PROMPTS_DIR / "x.md"), "不存在.md"):
+            result = self.act("set_prompt", {"name": bad})
+            self.assertEqual(result.status, 400)
+        self.assertEqual(self.controller.state.session.system_prompt, "测试提示词")
 
     def test_plain_terminal_goes_through_controller_without_double_output(self):
         action = Action("command", {"text": "/help"}, "terminal")

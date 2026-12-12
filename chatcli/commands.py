@@ -10,10 +10,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import config, console, presets, ui
+from . import config, console, presets, prompts, ui
 from .edit import EditTarget, begin_edit
 from .export import write_branch_markdown
-from .session_info import prompt_status
 from .sessions import Session, SessionError, pick_session
 from .transcript import announce_resumed, print_session_info
 from .tree import NO_BRANCH, handle_tree
@@ -25,7 +24,7 @@ HELP_TEXT = """\
 /export          把当前分支的对话导出成 md（正文，不含思考）
 /new             新开一个会话（当前会话保留，可 /resume 找回）
 /clone           把当前分支复制成新会话（原会话保留）
-/set-prompt <路径> 换提示词并整份复制成新会话（原会话保留）
+/set-prompt [文件名] 换提示词并整份复制成新会话（原会话保留）；不带参数时在浮窗里选
 /resume          列出已保存会话并切换
 /session         显示当前会话信息
 /system          显示本会话存档的系统提示词
@@ -44,7 +43,7 @@ COMMAND_HINTS: list[tuple[str, str]] = [
     ("/export", "导出当前分支为 md"),
     ("/new", "新开会话"),
     ("/clone", "复制当前分支为新会话"),
-    ("/set-prompt", "换提示词并复制为新会话"),
+    ("/set-prompt", "换提示词并复制为新会话（无参时浮窗选择）"),
     ("/resume", "列出已保存会话并切换"),
     ("/session", "当前会话信息"),
     ("/system", "显示存档的系统提示词"),
@@ -164,7 +163,10 @@ def toggle_show_reasoning() -> None:
 
 
 def set_prompt(state: ChatState, arg: str) -> ChatState:
-    """`/set-prompt <路径>`：整份复制当前会话，只把系统提示词换成目标文件。
+    """`/set-prompt [文件名]`：整份复制当前会话，只把系统提示词换成目标文件。
+
+    不带参数时在浮窗里选（行模式打印可用列表）；带参数时只认 `prompts/` 下的文件名
+    （外加根目录默认 `prompt.md`），与 `/preset` 一样不接受路径。
 
     与 `/clone` 的区别：不是“活动分支的新副本”，而是“同一棵树换个提示词”——所有
     分支、消息 id、leaf/setting 记录都原样复制，只有 id/时间戳/提示词变。提示词没变
@@ -174,19 +176,32 @@ def set_prompt(state: ChatState, arg: str) -> ChatState:
     生效（新会话 + 新提示词文件），要么什么都不改。
     """
     if not arg:
-        ui.current().notice(
-            f"[用法] /set-prompt <提示词文件路径>　当前：{prompt_status(state.session)}",
-            console.CYAN,
+        if ui.is_plain():
+            lines = [
+                console.colorize("/set-prompt <文件名>（行模式不支持选择浮窗）", console.CYAN),
+                console.colorize("可用提示词：", console.CYAN),
+            ]
+            lines.extend(text for _key, text in prompts.popup_rows())
+            ui.current().block("\n".join(lines))
+            return state
+        choice = ui.current().choose(
+            prompts.popup_title(),
+            prompts.popup_rows(),
+            "选择提示词（回车取消）> ",
+            hint="选择一个提示词文件",
         )
-        return state
+        if not choice:
+            return state
+        arg = choice
     try:
-        prompt = config.read_system_prompt_file(arg)
-    except SystemExit as exc:
+        path = prompts.find_path(arg)
+        prompt = config.read_system_prompt_file(path)
+    except (prompts.PromptError, SystemExit) as exc:
         ui.current().notice(f"[无法更换] {exc}", console.RED)
         return state
 
     if prompt == state.session.system_prompt:
-        config.set_system_prompt_file(arg)
+        config.set_system_prompt_file(path)
         ui.current().notice(
             f"[提示词未改变] {config.SYSTEM_PROMPT_FILE.name} 与会话存档一致，未创建新会话",
             console.CYAN,
@@ -205,7 +220,7 @@ def set_prompt(state: ChatState, arg: str) -> ChatState:
         ui.current().notice(f"[无法更换] {exc}", console.RED)
         return state
 
-    config.set_system_prompt_file(arg)
+    config.set_system_prompt_file(path)
     state.session = forked
     # 旧会话的节点 id 在新会话里虽然都还在，但待分叉点/编辑目标描述的是旧会话的操作，
     # 留着只会让人以为下一条消息会分叉到别处。

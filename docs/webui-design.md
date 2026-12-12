@@ -189,13 +189,13 @@ JS 读同一个变量，不另存一份常量。
 输入框同时支持消息和斜杠命令：
 
 - `/new`、`/think on`、`/preset xxx`、`/tree 12` 等直接调用统一控制接口；
-- 无参数 `/resume`、`/tree`、`/edit`、`/preset` 打开相应网页面板；
+- 无参数 `/resume`、`/tree`、`/edit`、`/preset`、`/set-prompt` 打开相应网页面板；
 - `/help`、`/params`、`/system` 的结果仅显示给发起端；
 - 按钮和斜杠命令共用同一操作，不分别实现业务逻辑；
 - 不新增 `/webui`；
 - WebUI 的 `/exit` 退出整个进程，但不提供容易误触的退出按钮。
 
-`/set-prompt` 首版接受本机文件路径，不做文件上传。
+`/set-prompt` 从服务端 `prompts/` 列表里选（只认文件名），不做文件上传。
 
 ### 七、启动环境兼容
 
